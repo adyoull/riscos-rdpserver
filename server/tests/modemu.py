@@ -37,7 +37,7 @@ import socket
 import struct
 import time
 
-from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR, UC_HOOK_MEM_INVALID
+from unicorn import UcError, Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR, UC_HOOK_MEM_INVALID
 from unicorn import UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
 from unicorn import arm_const as A
 
@@ -48,6 +48,8 @@ XBIT = 0x20000
 # memory map
 LOW = 0x0                   # page 0: the return address
 RET = 0x0FF0
+NEST_RET = 0x0FF8           # where a nested run's ByteV calls return to
+NEST_SWI = 0xFFFFF          # (a SWI there that's the emulator's own)
 USER = 0x00100000           # the "front end's" buffers
 USER_SIZE = 0x00100000
 SVC_TOP = 0x01F00000        # SVC stack (64 KB below)
@@ -59,10 +61,15 @@ ERRS = 0x01C00000           # error blocks from pretend SWIs
 RMA = 0x02000000            # the module and RMA claims
 RMA_SIZE = 0x00800000
 DA = 0x10000000             # the dynamic area
-DA_MAX = 48 * 1024 * 1024
+DA_MAX = 32 * 1024 * 1024    # as the module asks for (HEAP_MAX)
+BIG_DA = 0x40000000         # the module's other areas (big blocks), a slot each
+BIG_SLOT = 0x04000000
+BIG_SLOTS = 16
 SCREEN = 0x30000000
+MWC_CHUNK = 0x5B140        # (with m.mwc set: MWC "loaded", but no threads run)
 SW, SH = 640, 480          # the first mode (set_mode changes it)
-SCREEN_MAP = 0x00800000    # room for two screens up to 1024x1024 (a mode change moves it)
+SCREEN_MAP = 0x08000000    # room for two screens up to 4K (a mode change moves it)
+SCREEN_2 = SCREEN + SCREEN_MAP // 2   # where the other one is
 
 SWI = dict(OS_Byte=0x06, OS_Word=0x07, OS_EnterOS=0x16, OS_Heap=0x1D, OS_Module=0x1E,
            OS_Claim=0x1F, OS_Release=0x20, OS_ReadVarVal=0x23, OS_SetVarVal=0x24, OS_ChangeDynamicArea=0x2A,
@@ -111,6 +118,41 @@ class Heap:
         self.size += more
         self._merge()
 
+    def top_free(self):
+        """The space free at the top: RISC OS's hpdend - hpdbase (blocks
+        freed next to it join it)."""
+        top = self.base + self.size
+        if self.free and self.free[-1][0] + self.free[-1][1] == top:
+            return self.free[-1][1]
+        return 0
+
+    def shrink(self, less):
+        """OS_Heap 5 with a negative change, as RISC OS's HeapMan does it:
+        only the free space at the top can go; asked for more, it shrinks
+        by that much and gives an error (ExcessiveShrink). Returns what it
+        shrank by, and whether that was all."""
+        less &= ~7
+        can = min(less, self.top_free())
+        if can:
+            a, n = self.free[-1]
+            if n == can:
+                del self.free[-1]
+            else:
+                self.free[-1] = (a, n - can)
+            self.size -= can
+        return can, can == less
+
+    def descriptor(self):
+        """The heap's first 16 bytes, as RISC OS keeps them: "Heap", the
+        first free block's offset (here: 0), hpdbase, hpdend."""
+        return struct.pack("<4I", 0x70616548, 0, self.size - self.top_free(), self.size)
+
+    def in_use(self):
+        return sum(n + 4 for n in self.used.values())
+
+    def free_total(self):
+        return sum(n for _, n in self.free)
+
     def _merge(self):
         self.free.sort()
         out = []
@@ -129,6 +171,7 @@ class Heap:
                 if s == n:
                     del self.free[i]
                 self.used[a + 4] = n - 4
+                self.peak = max(getattr(self, "peak", 0), self.in_use())
                 return a + 4
         return 0
 
@@ -148,6 +191,7 @@ class RiscOS:
                            (SCREEN, SCREEN_MAP)):
             mu.mem_map(addr, size)
         mu.mem_write(RET, b"\xfe\xff\xff\xea")
+        mu.mem_write(NEST_RET, struct.pack("<I", 0xEF000000 | NEST_SWI))
         mu.hook_add(UC_HOOK_INTR, self._swi_hook)
         mu.hook_add(UC_HOOK_MEM_INVALID, self._bad_mem)
         # Page zero is protected on RISC OS: a read or write there (through
@@ -170,6 +214,10 @@ class RiscOS:
         # the current task (the front end) has its own, made by the
         # emulator. Only the module's own contexts let NEON run here.
         self.vfp_task = 0x7E000010
+        self.mwc = None            # {"cores": n}: MWC answers (MWC_Info, FutexWake)
+        self.ptr_palette = [0, 0x0000FF, 0x00FF00, 0xFFFFFF]   # the pointer's colours, &BBGGRR
+        self.wimp_sprites = None   # address of a sprite area as the Wimp's RAM pool
+        self.mwc_wakes = []
         self.vfp_contexts = set()
         self.vfp_module = set()
         self.vfp_active = self.vfp_task
@@ -189,6 +237,9 @@ class RiscOS:
         self.heap_fails = []      # sizes of OS_Heap claims refused
         self.on_heap_fail = None  # (size, lr offset): told of each
         self.da_live = False
+        self.big_areas = {}       # the module's other areas: number -> (slot, size)
+        self.area_next = 300
+        self.big_peak = 0
         self.tickers = []        # [addr, r12, period_cs or 0, due]
         self.callbacks = []      # [(addr, r12)]
         self.vectors = {}        # vector -> [(addr, r12)]
@@ -200,6 +251,16 @@ class RiscOS:
         self.sndbuf_max = 48 * 1024  # the stack's SO_SNDBUF limit (pretend)
         self.sndbuf = 0          # the client socket's, as set
         self.kill_armed = False  # stop "the task" at a USR return in the thread
+        # nest_next = n: at the thread's next SWI in USR mode, something runs
+        # in the middle of its turn and takes n x 2 s (a single-tasking
+        # program run from a transient callback, as TestAgent's commands
+        # are): meanwhile it waits for keys, so OS_Byte &81 0 0 goes through
+        # the module's ByteV claimant, deeper on the SVC stack. Then the
+        # thread's turn goes on where it was.
+        self.nest_next = 0
+        self.nested = 0
+        self._nest_ctx = None
+        self._nest_left = 0
         self.unwind_next = False  # throw away the thread at its next SWI
         self.killed_in_thread = 0
         self.unwound = 0
@@ -298,14 +359,14 @@ class RiscOS:
     def set_mode(self, w, h):
         """A pretend mode change: a new size, and the screen moves."""
         self.sw, self.sh = w, h
-        self.screen = SCREEN + 0x00400000 if self.screen == SCREEN else SCREEN
+        self.screen = SCREEN_2 if self.screen == SCREEN else SCREEN
         self.draw_screen()
 
     def swap_bank(self):
         """Another screen bank shown (OS_Byte 113): same mode, same picture,
         a new DisplayStart."""
         old = self.screen
-        self.screen = SCREEN + 0x00400000 if old == SCREEN else SCREEN
+        self.screen = SCREEN_2 if old == SCREEN else SCREEN
         self.mu.mem_write(self.screen, bytes(self.mu.mem_read(old, self.sw * self.sh * 4)))
 
     def draw_screen(self, box=None):
@@ -353,12 +414,16 @@ class RiscOS:
                 left = 0
         self.heap.free = out
         self.heap._merge()
+        if self.heap.size:
+            self.mu.mem_write(self.heap.base, self.heap.descriptor())
 
     def memunfill(self):
         self.heap.free.extend(self.hidden)
         self.hidden = []
         self.heap._merge()
         self.da_limit = None
+        if self.heap.size:
+            self.mu.mem_write(self.heap.base, self.heap.descriptor())
 
     def _fpexc(self):
         self.mu.reg_write(A.UC_ARM_REG_FPEXC, 0x40000000 if self.vfp_active in self.vfp_module else 0)
@@ -451,6 +516,11 @@ class RiscOS:
         ws = self.r32(self.pw)
         regs, _ = self.call(self.base + self.entries[n], r=list(args), r12=ws, usr=True)
         return regs[0] if regs[0] < 0x80000000 else regs[0] - (1 << 32)
+
+    def wordv(self, r0, r1):
+        """OS_Word through the module's WordV claimant (it passes on)."""
+        for addr, ws in list(self.vectors.get(7, [])):
+            self.call(addr, r=[r0, r1], r12=ws)
 
     def bytev(self, r0, r1, r2):
         """OS_Byte through the module's ByteV claimant (it passes on, so
@@ -545,6 +615,9 @@ class RiscOS:
             return
         pc = mu.reg_read(A.UC_ARM_REG_PC)
         num = struct.unpack("<I", mu.mem_read(pc - 4, 4))[0] & 0xFFFFFF
+        if num == NEST_SWI and pc - 4 == NEST_RET:
+            self._nest_ret()
+            return
         r = [mu.reg_read(x) for x in REGS[:10]]
         if (num & ~XBIT) == SWI["OS_CallASWIR12"]:
             num = mu.reg_read(A.UC_ARM_REG_R12) & 0xFFFFFF
@@ -554,7 +627,7 @@ class RiscOS:
         # data from its base, so anywhere else they abort (0.2-test1 on the
         # Pi: inside Internet +&4A8).
         sp = mu.reg_read(A.UC_ARM_REG_SP)
-        in_thread = DA <= sp < DA + DA_MAX
+        in_thread = DA <= sp < DA + DA_MAX or BIG_DA <= sp < BIG_DA + BIG_SLOTS * BIG_SLOT
         if self.unwind_next and in_thread:
             self.unwind_next = False
             self.unwound += 1
@@ -587,6 +660,13 @@ class RiscOS:
         elif (num & ~XBIT) == SWI["OS_LeaveOS"]:
             cpsr = (cpsr & ~0x1F) | 0x10
         mu.reg_write(A.UC_ARM_REG_CPSR, cpsr)
+        if self.nest_next and (cpsr & 0x1F) == 0x10 and in_thread:
+            self._nest_left = self.nest_next
+            self.nest_next = 0
+            self.nested += 1
+            self._nest_ctx = mu.context_save()
+            self._nest_call()
+            return
         if self.kill_armed and (cpsr & 0x1F) == 0x10 and in_thread:
             # back to USR mode, in the thread: the kernel runs callbacks
             # here, and one of them stops the current task
@@ -594,6 +674,31 @@ class RiscOS:
             self.killed_in_thread += 1
             self._abandon = True
             mu.emu_stop()
+
+    def _nest_call(self):
+        """One OS_Byte &81 0 0 of the nested program: the ByteV claimant
+        called in SVC mode below the frames of the run it's nested in."""
+        mu = self.mu
+        addr, ws = list(self.vectors.get(6, []))[0]
+        self._mode(0x13)
+        sp = mu.reg_read(A.UC_ARM_REG_SP)          # the resumer's SVC sp
+        mu.reg_write(A.UC_ARM_REG_SP, (sp - 0x200) & ~7)
+        for x, v in zip(REGS[:13], [0x81, 0, 0] + [0] * 9 + [ws]):
+            mu.reg_write(x, v)
+        mu.reg_write(A.UC_ARM_REG_LR, NEST_RET)
+        mu.reg_write(A.UC_ARM_REG_PC, addr)
+
+    def _nest_ret(self):
+        mu = self.mu
+        if self._nest_ctx is None:
+            raise Fatal("a nested call came back with nothing nested")
+        self._nest_left -= 1
+        if self._nest_left > 0:
+            self.t0 -= 2.0                         # 2 s of the program
+            self._nest_call()
+        else:
+            ctx, self._nest_ctx = self._nest_ctx, None
+            mu.context_restore(ctx)                # the thread goes on
 
     def vfpsupport(self, n, r):
         """VFPSupport, as RISC OS 5's (PRM p700-709); EMU_NO_VFP=1: not
@@ -660,6 +765,39 @@ class RiscOS:
             return None
         if n == SWI["OS_ReadMonotonicTime"]:
             r[0] = self.cs()
+        elif n == 0x39:                  # OS_SWINumberFromString: only MWC's, if "loaded"
+            if self.mwc and self.string(r[1]) == "MWC_Info":
+                r[0] = MWC_CHUNK
+            else:
+                return self.error(0x1E6, "SWI name not known")
+        elif n == 0x2F:                  # OS_ReadPalette: only the pointer's colours (type 25)
+            if r[1] != 25 or not 1 <= r[0] <= 3:
+                return self.error(0x1E6, "not emulated: OS_ReadPalette %d %d" % (r[0], r[1]))
+            r[2] = r[3] = (self.ptr_palette[r[0]] << 8) & 0xFFFFFFFF
+        elif n == 0x400EA:               # Wimp_BaseOfSprites: with m.wimp_sprites, a RAM pool
+            if self.wimp_sprites is None:
+                return self.error(0x288, "Wimp not active")
+            r[0], r[1] = 0, self.wimp_sprites
+        elif n == 0x2E:                  # OS_SpriteOp 24+256: find a sprite by name in an area
+            if r[0] != 24 + 256 or not r[1]:
+                return self.error(0x1E6, "not emulated: OS_SpriteOp %d" % r[0])
+            count, first = self.r32(r[1] + 4), self.r32(r[1] + 8)
+            at, want = r[1] + first, self.string(r[2]).lower()
+            for _ in range(count):
+                if bytes(self.mu.mem_read(at + 4, 12)).split(b"\0")[0].decode().lower() == want:
+                    r[2] = at
+                    return None
+                at += self.r32(at)
+            return self.error(0x86, "Sprite '%s' doesn't exist" % want)
+        elif n == 0x35:                  # OS_ReadModeVariable: Log2BPP of mode 8 (4 colours)
+            if r[1] != 9 or r[0] != 8:
+                return self.error(0x1E6, "not emulated: OS_ReadModeVariable %d %d" % (r[0], r[1]))
+            r[2] = 1
+        elif self.mwc and n == MWC_CHUNK:            # MWC_Info
+            r[1], r[7], r[8] = self.mwc["cores"], MWC_CHUNK, 17
+        elif self.mwc and n == MWC_CHUNK + 4:        # MWC_FutexWake: no threads here
+            self.mwc_wakes.append((r[0], r[1]))
+            r[0] = 0
         elif n in (SWI["VFPSupport_Features"], SWI["VFPSupport_CheckContext"],
                    SWI["VFPSupport_CreateContext"], SWI["VFPSupport_DestroyContext"],
                    SWI["VFPSupport_ChangeContext"]):
@@ -764,44 +902,96 @@ class RiscOS:
             elif r[0] != 7:
                 raise Fatal("OS_Module %d" % r[0])
         elif n == SWI["OS_DynamicArea"]:
-            if r[0] == 0:
-                if self.da_live:
-                    return self.error(0x1E6, "only one area here")
+            if r[0] == 0 and self.da_live:
+                # another area (the module's big blocks): its own slot,
+                # mapped at its size, which must be its maximum too
+                if self.da_limit is not None:
+                    return self.error(0x1E6, "Unable to move memory")
+                if r[2] != r[5] or r[2] & 0xFFF or not 0 < r[2] <= BIG_SLOT:
+                    raise Fatal("OS_DynamicArea 0: a big block's area of %d, most %d" % (r[2], r[5]))
+                slot = next(i for i in range(BIG_SLOTS) if i not in
+                            [k for k, _ in self.big_areas.values()])
+                addr = BIG_DA + slot * BIG_SLOT
+                self.mu.mem_map(addr, r[2])
+                self.mu.mem_write(addr, b"\xa5" * min(r[2], 0x10000))
+                self.area_next += 1
+                self.big_areas[self.area_next] = (slot, r[2])
+                self.big_peak = max(self.big_peak, sum(n for _, n in self.big_areas.values()))
+                r[1], r[3] = self.area_next, addr
+            elif r[0] == 0:
                 self.da_live = True
                 self.da_size = r[2]
                 r[1], r[3], r[5] = 300, DA, min(r[5], DA_MAX)
                 self.mu.mem_write(DA, b"\xa5" * 0x10000)
+            elif r[0] == 1 and r[1] in self.big_areas:
+                slot, size = self.big_areas.pop(r[1])
+                self.mu.mem_unmap(BIG_DA + slot * BIG_SLOT, size)
             elif r[0] == 1:
                 self.da_live = False
                 self.da_size = 0
             else:
                 raise Fatal("OS_DynamicArea %d" % r[0])
         elif n == SWI["OS_ChangeDynamicArea"]:
+            if r[0] != 300:
+                raise Fatal("OS_ChangeDynamicArea of area %d (the heap's is 300)" % r[0])
+            if r[1] & 0x80000000:         # smaller: R1 out is what it moved
+                less = 0x100000000 - r[1]
+                if less > self.da_size or less & 0xFFF:
+                    raise Fatal("OS_ChangeDynamicArea by -%d with %d" % (less, self.da_size))
+                if self.da_size - less < self.heap.size - (self.heap.base - DA):
+                    raise Fatal("OS_ChangeDynamicArea: the area made smaller than its heap")
+                self.da_size -= less
+                r[1] = less
+                return None
             if self.da_size + r[1] > DA_MAX:
                 return self.error(0x1E6, "area full")
             if self.da_limit is not None and self.da_size + r[1] > self.da_limit:
                 return self.error(0x1E6, "Unable to move memory")
             self.da_size += r[1]
+            self.da_peak = max(getattr(self, "da_peak", 0), self.da_size)
         elif n == SWI["OS_Heap"]:
             if r[0] == 0:
                 self.heap.init(r[1], r[3])
             elif r[0] == 2:
                 a = self.heap.claim(r[3])
-                if not a:
+                # A claim refused while the area can still grow is the
+                # module's ordinary first try (it grows the area and claims
+                # again): only those refused when it can't are told.
+                stuck = ((self.da_limit is not None and self.da_size >= self.da_limit)
+                         or self.da_size + r[3] > DA_MAX)
+                if not a and stuck:
                     self.heap_fails.append(r[3])
                     if self.on_heap_fail:
                         # (return addresses on the stack, roughly: words
                         # that point into the module's code)
                         sp = self.mu.reg_read(A.UC_ARM_REG_SP)
-                        words = struct.unpack("<96I", bytes(self.mu.mem_read(sp, 384)))
+                        words = ()
+                        for n in (96, 32, 8):
+                            try:
+                                words = struct.unpack("<%dI" % n, bytes(self.mu.mem_read(sp, 4 * n)))
+                                break
+                            except UcError:
+                                pass
                         rets = ["+&%X" % (w - self.base) for w in words
                                 if self.base < w < self.base + self.code_size][:8]
                         self.on_heap_fail(r[3], " ".join(rets))
+                if not a:
                     return self.error(0x184, "Heap full")
                 r[2] = a
             elif r[0] == 3:
                 self.heap.release(r[2])
+            elif r[0] == 1:
+                r[2] = max([n for _, n in self.heap.free] or [0])
+                r[3] = self.heap.free_total()
+            elif r[0] == 5 and r[3] & 0x80000000:
+                done, whole = self.heap.shrink(0x100000000 - r[3])
+                if not whole:
+                    r[3] = done                     # (the magnitude, as RISC OS gives it)
+                    self.mu.mem_write(self.heap.base, self.heap.descriptor())
+                    return self.error(0x1C3, "Heap can't be shrunk that much")
             elif r[0] == 5:
+                if self.heap.base + self.heap.size + r[3] > DA + self.da_size:
+                    raise Fatal("OS_Heap 5: the heap made bigger than its area")
                 self.heap.grow(r[3])
             elif r[0] == 6:
                 if r[2] not in self.heap.used:
@@ -809,6 +999,8 @@ class RiscOS:
                 r[3] = self.heap.used[r[2]]
             else:
                 raise Fatal("OS_Heap %d" % r[0])
+            # the heap's own description of itself, kept as RISC OS keeps it
+            self.mu.mem_write(self.heap.base, self.heap.descriptor())
         elif n == SWI["OS_Claim"]:
             self.vectors.setdefault(r[0], []).insert(0, (r[1], r[2]))
         elif n == SWI["OS_Release"]:

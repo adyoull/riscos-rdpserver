@@ -2,6 +2,8 @@
 # RDPServer: checks on the module (ELF and file): no VFP or NEON
 # instructions, no SWIs or calls the module mustn't make, header first.
 #   tools/check-module.sh module.elf RDPServer,ffa
+#
+# Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE).
 set -eu
 ELF=$1 MOD=$2
 OBJDUMP=${OBJDUMP:-$(dirname "$(command -v arm-linux-gnueabihf-objdump 2>/dev/null || echo /usr/bin/x)")/arm-linux-gnueabihf-objdump}
@@ -34,7 +36,7 @@ h = struct.unpack_from('<13I', d, 0)
 ok = h[0] == 0 and 0 < h[1] < len(d) and 0 < h[2] < len(d) and h[4] < len(d)
 t = d[h[4]:d.index(b'\0', h[4])]
 magic, ver, n = struct.unpack_from('<3I', d, 0x34)
-ok = ok and t == b'RDPServer' and magic == 0x73504452 and ver == 7 and n == 13
+ok = ok and t == b'RDPServer' and magic == 0x73504452 and ver == 9 and n == 15
 if not ok:
     print("check-module: bad header", h, t, hex(magic), ver, n); sys.exit(1)
 PY

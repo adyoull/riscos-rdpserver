@@ -1,3 +1,5 @@
+/* RDPServer: encoder benchmark (tools/bench).
+   Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE). */
 #include <stdint.h>
 #include <string.h>
 #include "bench_enc.h"

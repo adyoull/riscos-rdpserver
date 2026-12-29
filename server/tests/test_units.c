@@ -23,6 +23,7 @@
 #include "auth.h"
 #include "platform.h"
 #include "sound.h"
+#include "clipconv.h"
 
 static int checks, fails;
 #define CHECK(c, what) do { checks++; if (!(c)) { fails++; \
@@ -1484,8 +1485,114 @@ static void test_auth (void)
   remove (f);
 }
 
+/* Clipboard text (clipconv.c): UTF-16 and Windows-1252 to RISC OS's
+   Latin1 or UTF-8 and back, line ends, characters RISC OS hasn't got */
+static void test_clipconv (void)
+{
+  static const unsigned char hello16[] = {   /* "Hi\r\n\u00a3\u20ac\u2019 \U0001F600\0" */
+    'H', 0, 'i', 0, '\r', 0, '\n', 0, 0xA3, 0, 0xAC, 0x20, 0x19, 0x20, ' ', 0,
+    0x3D, 0xD8, 0x00, 0xDE, 0, 0, 'x', 0 };
+  char out[64];
+  unsigned char back[64];
+  int n;
+
+  n = clip_from_utf16 (hello16, sizeof hello16, 0, out, sizeof out);
+  CHECK (n == 8 && memcmp (out, "Hi\n\xA3\x80\x91 ?", 8) == 0,
+         "UTF-16 to Latin1: CR LF to LF, pound, euro &80, right quote &91, emoji ?, stops at NUL");
+  n = clip_from_utf16 (hello16, sizeof hello16, 1, out, sizeof out);
+  CHECK (n == 16 && memcmp (out, "Hi\n\xC2\xA3\xE2\x82\xAC\xE2\x80\x99 \xF0\x9F\x98\x80", 16) == 0,
+         "UTF-16 to UTF-8: the pair becomes one 4-byte character");
+  CHECK (clip_from_utf16 (hello16, sizeof hello16, 1, NULL, 0) == 16, "measured with no buffer");
+  CHECK (clip_from_utf16 (hello16, sizeof hello16, 1, out, 3) == 16 && memcmp (out, "Hi\n", 3) == 0,
+         "a short buffer: as much as fits, the whole length returned");
+  {
+    static const unsigned char lone[] = { 'a', 0, 0x00, 0xD8, 'b', 0, '\r', 0, 'c', 0 };
+    n = clip_from_utf16 (lone, sizeof lone, 1, out, sizeof out);
+    CHECK (n == 7 && memcmp (out, "a\xEF\xBF\xBD" "b\nc", 7) == 0,
+           "half a pair alone: U+FFFD; a lone CR: LF");
+  }
+  n = clip_to_utf16 ("A\n\x80\x8C", 4, 0, back, sizeof back);
+  CHECK (n == 12 && memcmp (back, "A\0\r\0\n\0\xAC\x20\x26\x20\0\0", 12) == 0,
+         "Latin1 to UTF-16: LF to CR LF, &80 the euro, &8C the ellipsis, the NUL");
+  n = clip_to_utf16 ("\xF0\x9F\x98\x80\xA3", 5, 1, back, sizeof back);
+  CHECK (n == 8 && memcmp (back, "\x3D\xD8\x00\xDE\xA3\0\0\0", 8) == 0,
+         "UTF-8 to UTF-16: a pair; a stray byte taken as Latin1 (pound)");
+  n = clip_to_utf16 ("\x83", 1, 0, back, sizeof back);
+  CHECK (n == 4 && back[0] == '?' && back[1] == 0, "Latin1 &83 (nothing there): ?, not a NUL");
+  n = clip_to_cp1252 ("\x80\x90x\ny", 5, 0, back, sizeof back);
+  CHECK (n == 7 && memcmp (back, "\x80\x91x\r\ny\0", 7) == 0,
+         "Latin1 to Windows-1252: euro stays &80, left quote &90 becomes &91, CR LF, NUL");
+  n = clip_from_cp1252 ((const unsigned char *) "\x93q\x94\r\n\x81", 6, 0, out, sizeof out);
+  CHECK (n == 5 && memcmp (out, "\x94q\x95\n?", 5) == 0,
+         "Windows-1252 to Latin1: curly quotes moved, CR LF to LF, &81 (nothing there) ?");
+  {
+    int c, ok = 1;
+    for (c = 0x80; c < 0xA0; c++)
+      if (clip_latin1_to_ucs ((unsigned char) c)
+          && clip_ucs_to_latin1 (clip_latin1_to_ucs ((unsigned char) c)) != c)
+        ok = 0;
+    CHECK (ok, "every RISC OS character at &80-&9F there and back");
+  }
+}
+
+/* RISC OS's pointer to the client's (pointer_from_riscos) */
+static void test_pointer_riscos (void)
+{
+  static plat_pointer p;
+  static unsigned char xd[PTR_SIZE * PTR_SIZE * 3], am[PTR_SIZE * PTR_SIZE / 8];
+  int hx, hy, x, y;
+  memset (&p, 0, sizeof p);
+  p.shape = 1; p.w = 4; p.h = 2; p.hot_x = 2; p.hot_y = 1;
+  p.rgb[1] = 0x0000FF; p.rgb[2] = 0x00FF00; p.rgb[3] = 0xFFFFFF;
+  p.pix[0] = 1; p.pix[1] = 2; p.pix[2] = 3; p.pix[3] = 0;   /* top row */
+  p.pix[4] = 3;                                              /* second row */
+  pointer_from_riscos (&p, xd, am, &hx, &hy);
+  /* top row is the last row of the bitmap (bottom first) */
+  {
+    int top = PTR_SIZE - 1, next = PTR_SIZE - 2;
+    const unsigned char *t = xd + top * PTR_SIZE * 3, *m = am + top * (PTR_SIZE / 8);
+    CHECK (t[0] == 0 && t[1] == 0 && t[2] == 255, "colour 1 (red) at 0,0, in blue-green-red order");
+    CHECK (t[3] == 0 && t[4] == 255 && t[5] == 0, "colour 2 (green) at 1,0");
+    CHECK (t[6] == 255 && t[7] == 255 && t[8] == 255, "colour 3 (white) at 2,0");
+    CHECK ((m[0] & 0xF0) == 0x10, "AND mask: 0-2 drawn, 3 (colour 0) transparent");
+    CHECK ((am[next * (PTR_SIZE / 8)] & 0xC0) == 0x40, "second row: 0 drawn, 1 transparent");
+    CHECK (hx == 2 && hy == 1, "hot spot kept");
+  }
+  /* 64 x 48: halved, hot spot halved, thin lines kept */
+  memset (&p, 0, sizeof p);
+  p.shape = 1; p.w = 64; p.h = 48; p.hot_x = 10; p.hot_y = 7;
+  p.rgb[1] = 0x112233;
+  for (x = 0; x < 64; x++)
+    p.pix[5 * 64 + x] = 1;          /* a one-pixel line on row 5 (odd) */
+  pointer_from_riscos (&p, xd, am, &hx, &hy);
+  y = PTR_SIZE - 1 - 2;               /* row 5 halved: row 2 */
+  CHECK (hx == 5 && hy == 3, "64 x 48: halved, hot spot 5,3");
+  CHECK (am[y * (PTR_SIZE / 8)] == 0 && am[y * (PTR_SIZE / 8) + 3] == 0
+         && xd[(y * PTR_SIZE + 31) * 3 + 2] == 0x33,
+         "and the one-pixel line (on an odd row) still there, all the way across");
+  CHECK (am[(PTR_SIZE - 1) * (PTR_SIZE / 8)] == 0xFF, "the rest transparent");
+  /* the same again: nothing to send */
+  {
+    static plat_pointer q;
+    q = p;
+    CHECK (pointer_same (&p, &q), "pointer_same: a copy is the same");
+    q.pix[5 * 64 + 3] = 2;
+    CHECK (!pointer_same (&p, &q), "pointer_same: one pixel differs");
+    q = p; q.rgb[1] = 0x112234;
+    CHECK (!pointer_same (&p, &q), "pointer_same: a colour differs");
+    q = p; q.hot_x = 11;
+    CHECK (!pointer_same (&p, &q), "pointer_same: the hot spot differs");
+    q = p; q.shape = 0; p.shape = 0; q.w = 3;
+    CHECK (pointer_same (&p, &q), "pointer_same: hidden is hidden, whatever else");
+    p.shape = 1;
+    CHECK (!pointer_same (&p, &q), "pointer_same: hidden isn't a shape");
+  }
+}
+
 int main (void)
 {
+  test_pointer_riscos ();
+  test_clipconv ();
   test_input ();
   test_auth ();
   test_pixels ();

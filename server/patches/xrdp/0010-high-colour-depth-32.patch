@@ -1,0 +1,15 @@
+diff --git a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
+index cf39cd6..298291c 100644
+--- a/libxrdp/xrdp_sec.c
++++ b/libxrdp/xrdp_sec.c
+@@ -2306,6 +2306,10 @@ xrdp_sec_process_mcs_data_CS_CORE(struct xrdp_sec *self, struct stream *s)
+         case 15:
+         case 16:
+         case 24:
++        /* RDPServer: 32 isn't one of [MS-RDPBCGR]'s values, but RDPClient
++           (rdesktop 1.6) sends it for 32 bpp, as xrdp took before 0.10.7,
++           and 32 bpp is a depth the server works at anyway. */
++        case 32:
+             client_info->bpp = highColorDepth;
+             break;
+         default:

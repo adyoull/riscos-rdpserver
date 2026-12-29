@@ -15,7 +15,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <linux/futex.h>
+#include <sys/syscall.h>
 #include "platform.h"
+#include "tiles.h"
+#include "clip.h"
+#include "server.h"
+#include <sys/stat.h>
 
 static unsigned char *screen;
 static int sw = 640, sh = 480;
@@ -464,5 +472,145 @@ plat_neon_copy (void *dst, const void *src, unsigned bytes)
 /* Memory: Linux's malloc. */
 int plat_memory_reserve (unsigned bytes) { (void) bytes; return 0; }
 int plat_memory_short (void) { return 0; }
-void plat_memory_info (unsigned *used_kb, unsigned *max_kb, int *refused)
-{ *used_kb = *max_kb = 0; *refused = 0; }
+void plat_memory_trim (void) { }
+void plat_memory_info (unsigned *heap_kb, unsigned *max_kb, unsigned *big_kb, int *refused)
+{ *heap_kb = *max_kb = *big_kb = 0; *refused = 0; }
+
+/* Threads for tiles.h: RDPS_WORKERS (1 to 3) pthreads, as MWC's would be. */
+
+int
+tiles_futex_wait (rdps_tiles *t, volatile unsigned *word, unsigned value)
+{
+  (void) t;
+  syscall (SYS_futex, word, FUTEX_WAIT_PRIVATE, value, NULL, NULL, 0);
+  return 0;
+}
+
+void
+tiles_futex_wake (rdps_tiles *t, volatile unsigned *word, int n)
+{
+  (void) t;
+  if (n > 0)
+    syscall (SYS_futex, word, FUTEX_WAKE_PRIVATE, n, NULL, NULL, 0);
+}
+
+static void *
+host_worker (void *w)
+{
+  tiles_thread (w);
+  return NULL;
+}
+
+void
+plat_workers_start (void)
+{
+  static int started;
+  const char *v = getenv ("RDPS_WORKERS");
+  rdps_tiles *t;
+  int n = v ? atoi (v) : 0, i;
+  if (started || n <= 0)
+    return;
+  started = 1;
+  if (n > TILE_WORKERS_MAX)
+    n = TILE_WORKERS_MAX;
+  t = tiles_create ();
+  if (!t)
+    return;
+  for (i = 1; i <= n; i++)
+    {
+      pthread_t th;
+      if (pthread_create (&th, NULL, host_worker, &t->w[i]) != 0)
+        break;
+      pthread_detach (th);
+    }
+  tiles_started (t, i - 1);
+  fprintf (stderr, "rdpserver: %d worker threads (RDPS_WORKERS)\n", i - 1);
+}
+
+
+int
+plat_alphabet_utf8 (void)
+{
+  return 1;
+}
+
+/* The tests' stand-in for RISC OS's clipboard (server_run, each turn):
+   with RDPS_CLIPBOARD set to a folder, the client's copied text goes to
+   from-client.txt, and to-client.txt is "a RISC OS program's": offered
+   to the client when it appears or changes, and given when the client
+   pastes. */
+void
+host_clip_tick (void)
+{
+  static long long seen = -1;
+  const char *dir = getenv ("RDPS_CLIPBOARD");
+  char path[512];
+  struct stat st;
+  int e;
+  long long now;
+  if (!dir)
+    return;
+  e = server_clip_poll ();
+  if (e & SERVER_CLIP_CLIENT_TEXT)
+    {
+      int n = server_clip_get (NULL, 0);
+      char *t = malloc ((size_t) n + 1);
+      FILE *f;
+      snprintf (path, sizeof path, "%s/from-client.txt", dir);
+      if (t && (f = fopen (path, "wb")))
+        {
+          n = server_clip_get (t, n);
+          fwrite (t, 1, (size_t) n, f);
+          fclose (f);
+        }
+      free (t);
+    }
+  snprintf (path, sizeof path, "%s/to-client.txt", dir);
+  if (e & SERVER_CLIP_WANT_TEXT)
+    {
+      FILE *f = fopen (path, "rb");
+      char *t = malloc (CLIP_MAX);
+      size_t n = f && t ? fread (t, 1, CLIP_MAX, f) : 0;
+      server_clip_put (f && t ? t : NULL, (int) n);
+      if (f)
+        fclose (f);
+      free (t);
+    }
+  now = stat (path, &st) == 0 ? (long long) st.st_mtime * 1000000000LL
+                                + st.st_mtim.tv_nsec + st.st_size : -1;
+  if (now != seen)
+    {
+      seen = now;
+      server_clip_offer (now != -1);
+    }
+}
+
+/* RISC OS's pointer: not on Linux (the arrow), unless RDPS_HOST_POINTER
+   is set: then a pretend one for the tests, 20 x 12 in its three colours
+   with the hot spot at 3,2, hidden (shape 0) every other 50 cs. */
+int
+plat_pointer_read (plat_pointer *p, unsigned *seq)
+{
+  unsigned now, s;
+  int x, y;
+  if (!getenv ("RDPS_HOST_POINTER"))
+    return -1;
+  now = plat_time_cs ();
+  s = 2 + 2 * (now / 50);
+  if (s == *seq)
+    return 0;
+  *seq = s;
+  memset (p, 0, sizeof *p);
+  p->shape = (now / 50) % 2 ? 0 : 1;
+  p->w = 20;
+  p->h = 12;
+  p->hot_x = 3;
+  p->hot_y = 2;
+  p->rgb[1] = 0x0000FF;   /* red */
+  p->rgb[2] = 0x00FF00;   /* green */
+  p->rgb[3] = 0xFFFFFF;   /* white */
+  for (y = 0; y < p->h; y++)
+    for (x = 0; x < p->w; x++)
+      p->pix[y * p->w + x] = (unsigned char) (y < 4 ? 1 : y < 8 ? 2 : x < 10 ? 3 : 0);
+  return 1;
+}

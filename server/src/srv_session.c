@@ -3,6 +3,7 @@
 
    Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE). */
 #include "srv.h"
+#include "tiles.h"
 
 static void updates_say (server *s);
 
@@ -22,6 +23,7 @@ void
 session_end (server *s, const char *why)
 {
   sound_stop (&s->snd, s->session != NULL);
+  clip_stop (&s->clip);
   if (s->session)
     {
       libxrdp_disconnect (s->session);
@@ -38,6 +40,7 @@ session_end (server *s, const char *why)
   cap_free (&s->cap);
   free (s->tilebuf);
   s->tilebuf = NULL;
+  tiles_session_end ();
   s->was_up = 0;
   s->handshake_deadline = 0;
   s->pal_n = 0;
@@ -59,6 +62,7 @@ session_end (server *s, const char *why)
   s->client_desc[0] = s->client_user[0] = 0;
   say ("client gone (%s)", why);
   rdps_sndbuf_want = sndbuf_from_var ();     /* for the next one */
+  plat_memory_trim ();          /* the screen's copy and the rest, back */
 }
 
 /* --- auto-reconnect ([MS-RDPBCGR] 5.5) ---------------------------------------
@@ -229,6 +233,7 @@ session_go (server *s, const char *user)
     sound_start (&s->snd, s->session, s->mute_local, s->verbose, s->sound_full, say);
   else if (libxrdp_get_channel_id (s->session, "rdpsnd") >= 0)
     say ("sound: not sent (Choices: \"Send this computer's sound to the client\" is off)");
+  clip_start (&s->clip, s->session, s->verbose, say);
   s->last_activity = plat_time_cs ();
   say ("client up: %d x %d, %d bpp, user \"%s\"", s->scr.width, s->scr.height,
        s->client_bpp, user);
@@ -395,6 +400,8 @@ session_up (server *s)
   s->tilebuf = malloc ((size_t) CAP_TILE * CAP_TILE * 4);
   if (!s->tilebuf)
     return -1;
+  tiles_session_start ();   /* (none: as before; again after a reactivation: kept) */
+  cores_speed_say (s);
   /* a block kept back for running out */
   if (plat_memory_reserve (MEMORY_RESERVE) != 0)
     {
@@ -453,20 +460,22 @@ session_up (server *s)
 void
 memory_say (const char *what)
 {
-  unsigned used, max;
+  unsigned heap, max, big;
   int refused;
-  plat_memory_info (&used, &max, &refused);
+  plat_memory_info (&heap, &max, &big, &refused);
   if (!max)
     return;                     /* (Linux) */
   if (!what)
-    say ("memory: %u MB of RDPServer's most %u in use", (used + 512) / 1024, max / 1024);
+    say ("memory: %u MB in use: %u MB for the screen, %u MB of RDPServer's most %u "
+         "for the rest", (heap + big + 512) / 1024, (big + 512) / 1024,
+         (heap + 512) / 1024, max / 1024);
   else if (refused)
-    say ("%s: RDPServer's memory is %u MB (most %u), and RISC OS had no more to "
-         "give it: free some memory, or use a screen mode with fewer pixels",
-         what, (used + 512) / 1024, max / 1024);
+    say ("%s: RDPServer has %u MB, and RISC OS had no more to give it: free "
+         "some memory, or use a screen mode with fewer pixels",
+         what, (heap + big + 512) / 1024);
   else
-    say ("%s: RDPServer's memory is %u MB, its most (a screen mode with fewer "
-         "pixels needs less)", what, (used + 512) / 1024);
+    say ("%s: RDPServer's memory for things other than the screen is %u MB, "
+         "its most", what, (heap + 512) / 1024);
 }
 
 /* Solid areas go as OpaqueRect orders ([MS-RDPEGDI] 2.2.2.2.1.1.2.5), a

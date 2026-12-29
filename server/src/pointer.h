@@ -12,4 +12,15 @@ void pointer_arrow (unsigned char xor_data[PTR_SIZE * PTR_SIZE * 3],
                     unsigned char and_mask[PTR_SIZE * PTR_SIZE / 8],
                     int *hot_x, int *hot_y);
 
+/* RISC OS's pointer (platform.h's plat_pointer) in the same form: put at
+   the top left, halved (and halved again) if it's more than PTR_SIZE
+   across, hot spot moved to match. */
+/* 1 if two plat_pointers (platform.h) show the same: hidden both, or the
+   same shape, size, hot spot, colours and pixels. */
+int pointer_same (const void *a, const void *b);
+void pointer_from_riscos (const void *plat_ptr,
+                          unsigned char xor_data[PTR_SIZE * PTR_SIZE * 3],
+                          unsigned char and_mask[PTR_SIZE * PTR_SIZE / 8],
+                          int *hot_x, int *hot_y);
+
 #endif

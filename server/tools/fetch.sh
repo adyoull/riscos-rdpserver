@@ -3,11 +3,13 @@
 # build/upstream (not kept in git), checks the commits, and makes
 # build/xrdp: the part of xrdp the server uses, with patches/xrdp applied.
 #   tools/fetch.sh            (from the server folder)
+#
+# Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE).
 set -eu
 cd "$(dirname "$0")/.."
 UP=build/upstream
-XRDP_TAG=v0.10.6.1
-XRDP_COMMIT=80c52879fead585d6347df5b3c587718adf8f5a5
+XRDP_TAG=v0.10.8
+XRDP_COMMIT=d7ddee48a040e0094a59de5f45278be3b3da9118
 MBEDTLS_TAG=v3.6.7
 MBEDTLS_COMMIT=068ff080b369adfac81509f9b57b2afabaf82dc5
 mkdir -p "$UP"
@@ -32,7 +34,7 @@ rm -rf build/xrdp
 mkdir -p build/xrdp/libxrdp build/xrdp/common
 cp "$UP"/xrdp/libxrdp/*.c "$UP"/xrdp/libxrdp/*.h build/xrdp/libxrdp/
 rm build/xrdp/libxrdp/xrdp_surface.c
-for f in parse list list16 log trans string_calls file fifo pixman-region16 base64 guid; do
+for f in parse list list16 log trans string_calls file fifo pixman-region16 base64 guid dechunker explicit_bzero; do
   cp "$UP/xrdp/common/$f.c" build/xrdp/common/
 done
 cp "$UP"/xrdp/common/pixman-region.c "$UP"/xrdp/common/*.h build/xrdp/common/

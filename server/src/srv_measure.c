@@ -2,6 +2,7 @@
 
    Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE). */
 #include "srv.h"
+#include "tiles.h"
 
 /* At start-up: how fast this computer encodes the screen as it is, at 32
    and 16 bpp (encspeed.c), for comparing with what the 5-second figures
@@ -53,6 +54,29 @@ encode_speed_say (void)
   if (pix_use_neon || pix_use_fast)
     say ("converting by %s (32 bpp screens; others the general way)",
          pix_use_neon ? "NEON" : "the simpler loop");
+}
+
+/* At the first session with threads on MWC's cores (tiles.h): how fast
+   the screen's middle rows compress at the client's depth on this core
+   alone and on all of them, through the same batches. About 0.2 s, once a
+   server run. */
+void
+cores_speed_say (server *s)
+{
+  rdps_screen scr;
+  unsigned one, all, tiles;
+  int same;
+  pix_format f;
+  if (s->cores_said || !tiles_usable () || plat_screen (&scr) != NULL || scr.redirected)
+    return;
+  s->cores_said = 1;
+  f = pix_format_of (scr.log2bpp, scr.ncolour, scr.modeflags);
+  if (rdps_encode_speed_cores (&scr, f, s->client_bpp, 10, &one, &all, &same, &tiles) != 0)
+    return;
+  say ("compressing a whole screen like its middle rows at %d bpp: %u ms on this core "
+       "alone, %u ms on %d cores%s", s->client_bpp, rdps_enc_ms (tiles, one),
+       rdps_enc_ms (tiles, all), tiles_usable () + 1,
+       same ? " (the same tiles)" : " (DIFFERENT tiles)");
 }
 
 /* How fast rows come out of the screen each way (KB/s), copying for cs

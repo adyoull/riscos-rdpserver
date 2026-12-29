@@ -22,6 +22,11 @@ typedef struct
    under 64 pixels, out of memory). */
 int rdps_encode_speed (const rdps_screen *scr, pix_format fmt, int cbpp, unsigned cs,
                        rdps_enc_speed *r);
+/* compressing through tiles.h's batches: this core alone, then all of
+   them (tiles a second), and whether the tiles came out the same */
+int rdps_encode_speed_cores (const rdps_screen *scr, pix_format fmt, int cbpp, unsigned cs,
+                             unsigned *one_tps, unsigned *all_tps, int *same,
+                             unsigned *screen_tiles);
 
 /* milliseconds for a whole screen at tps tiles a second */
 unsigned rdps_enc_ms (unsigned screen_tiles, unsigned tps);

@@ -22,7 +22,7 @@
 /* Wimp_Poll reason codes and mouse buttons used here. */
 enum { Null_Reason = 0, Open_Window_Request = 2, Close_Window_Request = 3,
        Mouse_Click = 6, Key_Pressed = 8, Menu_Selection = 9,
-       User_Message = 17, User_Message_Recorded = 18 };
+       User_Message = 17, User_Message_Recorded = 18, User_Message_Acknowledge = 19 };
 enum { Button_Adjust = 1, Button_Menu = 2, Button_Select = 4 };
 #define Message_Quit 0
 #define Message_PreQuit 8

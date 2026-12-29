@@ -12,6 +12,8 @@
 #
 #   tests/e2e_module.sh       (from the server folder, after make module host)
 # Needs: Xvfb, rdesktop, xfreerdp3, ImageMagick, xdotool, python3 unicorn.
+#
+# Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE).
 set -u
 cd "$(dirname "$0")/.."
 # The clients connect to this computer: never through a web proxy (FreeRDP
@@ -127,10 +129,44 @@ exec 3>&-
 
 # --- 5: the next client is fine ------------------------------------------
 sleep 1
-xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:16 >"$OUT/freerdp-16.log" 2>&1 & CPID=$!
+ctl "verbose 1"     # (the pointer's shapes are in the detailed log)
+sleep 1
+xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:16 +clipboard >"$OUT/freerdp-16.log" 2>&1 & CPID=$!
 u=$(ups)
 wait_for ups $((u + 1)) 60 && ok "FreeRDP (16 bpp) connected" || bad "FreeRDP didn't come up"
 sleep 3; shot freerdp-16; quarters freerdp-16
+# RISC OS's pointer (0.3-test8): at first the Wimp's ptr_default sprite
+# (8 x 6), as nothing has set one since the module started; then shape 2
+# defined through WordV and chosen through ByteV; then off; then back
+grep -q "pointer: RISC OS's shape 1 (8 x 6, hot spot 0,0)" "$OUT/server.log" \
+  && ok "pointer: the Wimp's ptr_default sent at the start" || bad "pointer: $(grep 'pointer:' "$OUT/server.log" | head -2)"
+ctl "pointer 2 20 10"; ctl "pointer select 2"
+for i in $(seq 1 20); do grep -q "pointer: RISC OS's shape 2 (20 x 10, hot spot 1,1)" "$OUT/server.log" && break; sleep 0.5; done
+grep -q "pointer: RISC OS's shape 2 (20 x 10, hot spot 1,1)" "$OUT/server.log" \
+  && ok "pointer: a shape defined (OS_Word 21) and chosen (OS_Byte 106) goes to the client" \
+  || bad "pointer: shape 2 not sent: $(grep 'pointer:' "$OUT/server.log" | tail -2)"
+ctl "pointer select 0"
+for i in $(seq 1 20); do grep -q "pointer: hidden" "$OUT/server.log" && break; sleep 0.5; done
+grep -q "pointer: hidden" "$OUT/server.log" && ok "pointer: off (shape 0): hidden on the client" || bad "pointer: not hidden"
+ctl "pointer select 1"
+# The clipboard through the module (its entry, as the front end calls it;
+# the alphabet here is Latin1): copied on the client
+if command -v xclip >/dev/null; then
+  printf 'From the client \xc2\xa3\xe2\x82\xac' | xclip -selection clipboard -i
+  for i in $(seq 1 10); do [ -s "$OUT/clip/from-client.txt" ] && break; sleep 1; done
+  printf 'From the client \xa3\x80' >"$OUT/clip-want1.txt"
+  cmp -s "$OUT/clip/from-client.txt" "$OUT/clip-want1.txt" \
+    && ok "clipboard (module): the client's text reached RISC OS in Latin1 (pound, euro &80)" \
+    || bad "clipboard (module): from the client: $(od -c "$OUT/clip/from-client.txt" 2>&1 | head -2)"
+  printf 'From RISC OS caf\xe9 \x80\n2' >"$OUT/clip/to-client.txt"
+  sleep 2
+  timeout 10 xclip -selection clipboard -o 2>/dev/null | tr -d '\r' >"$OUT/clip-got2.txt"
+  printf 'From RISC OS caf\xc3\xa9 \xe2\x82\xac\n2' >"$OUT/clip-want2.txt"
+  cmp -s "$OUT/clip-got2.txt" "$OUT/clip-want2.txt" \
+    && ok "clipboard (module): RISC OS's Latin1 text pasted on the client as Unicode" \
+    || bad "clipboard (module): to the client: $(od -c "$OUT/clip-got2.txt" 2>&1 | head -2)"
+  pkill -x xclip 2>/dev/null
+fi
 # an error box while FreeRDP watches
 ctl errorbox
 sleep 3; shot freerdp-errorbox
@@ -284,14 +320,30 @@ grep -q "out of memory" "$OUT/server.log" \
 u=$(ups)
 xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:32 >"$OUT/freerdp-mem-after.log" 2>&1 & CPID=$!
 for i in $(seq 1 30); do [ "$(ups)" -gt "$u" ] && break; sleep 1; done
-[ "$(ups)" -gt "$u" ] && grep -q "memory: [0-9]* MB of RDPServer's most" "$OUT/server.log" \
+[ "$(ups)" -gt "$u" ] && grep -q "memory: [0-9]* MB in use: [0-9]* MB for the screen, [0-9]* MB of RDPServer's most" "$OUT/server.log" \
   && ok "memory back: a client comes up, and the Log says the memory in use" \
   || bad "no client up after the memory came back"
 grep -q "The client takes fast-path PDUs of up to [0-9]* bytes: 128 KB used" "$OUT/server.log" \
   && ok "FreeRDP's fast-path size capped at 128 KB (libxrdp patch 0009)" \
   || bad "no fast-path cap in the Log"
+ctl heap; sleep 1
+# (with EMU_WORKERS, the tile slots for MWC's threads are a second one)
+blocks=1; [ -n "${EMU_WORKERS:-}" ] && blocks=2
+grep "heap: area" "$OUT/server.log" | tail -1 | grep -q "big blocks $blocks," \
+  && ok "the copy of the screen is an area of its own${EMU_WORKERS:+, the tile slots another}" \
+  || bad "the screen's copy: $(grep 'heap: area' "$OUT/server.log" | tail -1)"
+g=$(gones)
 kill $CPID 2>/dev/null; sleep 1; kill -9 $CPID 2>/dev/null; wait $CPID 2>/dev/null
+for i in $(seq 1 20); do [ "$(gones)" -gt "$g" ] && break; sleep 0.5; done
 sleep 2
+# the client gone: its areas removed, the heap given back to its size
+# before (about 1.6 MB: the server, its key, and the 1 MB kept back)
+ctl heap; sleep 1
+h=$(grep "heap: area" "$OUT/server.log" | tail -1)
+area=$(echo "$h" | sed -n 's/.*heap: area \([0-9]*\) KB.*/\1/p')
+echo "$h" | grep -q "big blocks 0," && [ "${area:-99999}" -le 3072 ] \
+  && ok "memory given back when the client went (heap ${area} KB, no other areas)" \
+  || bad "memory not given back: $h"
 
 # --- 5e: Choices' detailed log (SET_VERBOSE, 0.2-test26): off stops the
 # 5-second figures at once, on brings them back, the client connected -----

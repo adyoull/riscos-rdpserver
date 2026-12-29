@@ -1,8 +1,8 @@
 diff --git a/libxrdp/libxrdp.c b/libxrdp/libxrdp.c
-index 5947e53..a4ddbf5 100644
+index e171978..3620d62 100644
 --- a/libxrdp/libxrdp.c
 +++ b/libxrdp/libxrdp.c
-@@ -46,7 +46,7 @@ libxrdp_init(tbus id, struct trans *trans, const char *xrdp_ini)
+@@ -65,7 +65,7 @@ libxrdp_init(tbus id, struct trans *trans, const char *xrdp_ini)
      }
      else
      {
@@ -12,10 +12,10 @@ index 5947e53..a4ddbf5 100644
      session->rdp = xrdp_rdp_create(session, trans);
      session->orders = xrdp_orders_create(session, (struct xrdp_rdp *)session->rdp);
 diff --git a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
-index 83467f3..068921b 100644
+index 647e5ac..06c8421 100644
 --- a/libxrdp/xrdp_sec.c
 +++ b/libxrdp/xrdp_sec.c
-@@ -29,6 +29,10 @@
+@@ -30,6 +30,10 @@
  #include "log.h"
  #include "string_calls.h"
  
@@ -26,7 +26,7 @@ index 83467f3..068921b 100644
  /* some compilers need unsigned char to avoid warnings */
  static tui8 g_pad_54[40] =
  {
-@@ -1905,6 +1909,13 @@ xrdp_sec_process_mcs_data_CS_CORE(struct xrdp_sec *self, struct stream *s)
+@@ -2024,6 +2028,13 @@ xrdp_sec_process_mcs_data_CS_CORE(struct xrdp_sec *self, struct stream *s)
      in_uint32_le(s, version);
      in_uint16_le(s, client_info->display_sizes.session_width);
      in_uint16_le(s, client_info->display_sizes.session_height);

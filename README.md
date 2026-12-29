@@ -3,12 +3,12 @@
 An RDP server for RISC OS, so the RISC OS desktop can be used from the
 Remote Desktop clients built into Windows, macOS, iOS, Android and Linux.
 
-**Status: 0.2 released.** Runs on a
-Raspberry Pi 4 with RISC OS 5, used from Windows App on a Mac; also
+**Status: 0.3 released.** Runs on a
+Raspberry Pi 4 and an ARMX6 with RISC OS 5, used from Windows App on a Mac; also
 tested from rdesktop and FreeRDP on Linux.
 What's here:
 
-- `server/`: **RDPServer 0.2**, built on xrdp's libxrdp. The server
+- `server/`: **RDPServer 0.3**, built on xrdp 0.10.8's libxrdp. The server
   is a relocatable module (`src/mod`), so it keeps going while the desktop
   doesn't multitask (a Wimp error box, a program holding the machine, or
   one stopped with Alt-Break: the server restarts and clients reconnect
@@ -20,7 +20,9 @@ What's here:
   areas of one colour as fills (OpaqueRect),
   from any RISC OS screen mode (2 to 256 colours through the palette,
   4096, 32K, 64K and 16M colours, RGB or BGR),
-  mouse, scroll wheel and keyboard, sound to the client if chosen in Choices (RDPSND, PCM at 22 kHz or so),
+  mouse, scroll wheel and keyboard, RISC OS's own pointer shapes (the
+  hourglass included), the clipboard both ways (text), sound to the client if chosen in Choices (RDPSND, PCM at 22 kHz or so),
+  the screen compressed on MWC's worker cores too when MWC is loaded,
   a user name and password set in Choices (a login screen for clients
   that don't send them). One client at a time (RISC OS
   has one desktop and one user); heartbeats and network checks for TLS
@@ -58,17 +60,23 @@ The Status window with Windows App on a Mac connected.
 Needs riscos-crossdev (as below), git and network access to github.com,
 and for the Linux tests Xvfb, rdesktop, xfreerdp3, ImageMagick, xdotool and
 the Python modules unicorn and pyelftools (pyelftools also for the module's
-link: tools/modlink.py).
+link: tools/modlink.py), and Pillow for the icons (tools/mksprites.py).
 
 ```sh
 cd server
 tools/fetch.sh                                    # xrdp and Mbed TLS, patched
-make RCD_DIR=/path/to/riscos-crossdev             # build/RDPServer-0.2.zip
+make RCD_DIR=/path/to/riscos-crossdev             # build/RDPServer-0.3.zip
 make RCD_DIR=/path/to/riscos-crossdev host qemu module check
 tests/e2e.sh                                      # real clients, Linux build
 RCD_DIR=/path/to/riscos-crossdev QEMU=1 tests/e2e.sh   # ARM build, alignment traps on
 tests/e2e_module.sh                               # real clients, the module emulated
 ```
+
+The RISC OS program (`!RDPServer.RDPServer`) is linked with the
+toolchain's UnixLib. To use another riscos-unixlib release instead, make a
+folder with its `include` (riscos-unixlib's `libunixlib/include` at that
+release's tag) and its `libunixlib.a`, and pass `UNIXLIB=<folder>` to
+`make`. The module has its own C library and doesn't use UnixLib.
 
 ## Building on GitHub
 
@@ -95,8 +103,8 @@ approve pull requests".)
 The same build on your own machine, with Docker:
 
 ```sh
-docker run --rm -v "$PWD":/src ghcr.io/adyoull/riscos-crossdev:1.8.2 sh -c \
-  'apt-get update -qq && apt-get install -y -qq python3-pyelftools && cd server && tools/fetch.sh && make RCD_DIR=$RCD_DIR all host qemu module check'
+docker run --rm -v "$PWD":/src ghcr.io/adyoull/riscos-crossdev:1.21 sh -c \
+  'apt-get update -qq && apt-get install -y -qq python3-pyelftools python3-pil && cd server && tools/fetch.sh && make RCD_DIR=$RCD_DIR all host qemu module check'
 ```
 
 ## Building RDPSProbe

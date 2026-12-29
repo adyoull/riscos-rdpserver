@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdint.h>
 #include "fake.h"
 #include "swis.h"
 #include "wimp.h"
@@ -40,6 +41,8 @@ void server_shutdown (void) { shutdowns++; fake_status.listening = 0; }
 static int leaves;
 void server_leave_running (void) { leaves++; }
 const char *server_start_error (void) { return start_fails ? start_error : NULL; }
+int start_hopeless;
+int server_start_hopeless (void) { return start_hopeless; }
 void server_disconnect (void) { disconnected++; fake_status.connected = 0; }
 int server_reload_logins (void) { reloaded++; return 0; }
 static int mute_calls, mute_set = -1;
@@ -50,6 +53,84 @@ static int sound_calls, sound_set = -1;
 void server_set_sound (int on) { sound_calls++; sound_set = on; }
 static int verbose_calls, verbose_set = -1;
 void server_set_verbose (int on) { verbose_calls++; verbose_set = on; }
+/* The server's side of the clipboard, scripted (wimpclip.c's tests) */
+static int clip_events;
+static const char *clip_client = "";
+static int clip_offers, clip_offer_last = -1, clip_puts;
+static char clip_put_text[256];
+static int clip_put_len = -2;
+int server_clip_poll (void) { int e = clip_events; clip_events = 0; return e; }
+int server_clip_get (char *buf, int size)
+{
+  int n = (int) strlen (clip_client);
+  if (buf)
+    memcpy (buf, clip_client, (size_t) (n < size ? n : size));
+  return n;
+}
+void server_clip_offer (int on) { clip_offers++; clip_offer_last = on; }
+void server_clip_put (const char *t, int len)
+{
+  clip_puts++;
+  clip_put_len = t ? len : -1;
+  if (t && len < (int) sizeof clip_put_text)
+    {
+      memcpy (clip_put_text, t, (size_t) len);
+      clip_put_text[len] = 0;
+    }
+}
+
+/* Messages sent, RAM transfers and one pretend file (the clipboard's
+   SWIs: Wimp_SendMessage, Wimp_TransferBlock, OS_File 6/10/16/17) */
+static int init_msgs[20];
+static int sent[16][32], sent_reason[16], sent_to[16], nsent, next_ref = 100;
+static char ram[64], file_name[64], file_data[256];
+static int file_len = -1, file_type, file_deleted;
+static const _kernel_oserror *
+clipswi (int swi, int r[10])
+{
+  int *b = (int *) (intptr_t) r[1];
+  switch (swi)
+    {
+    case Wimp_SendMessage:
+      b[1] = 0x1234;
+      b[2] = next_ref++;
+      if (nsent < 16)
+        {
+          memcpy (sent[nsent], b, sizeof sent[0]);
+          sent_reason[nsent] = r[0];
+          sent_to[nsent] = r[2];
+          nsent++;
+        }
+      return NULL;
+    case Wimp_TransferBlock:
+      memcpy ((char *) (intptr_t) r[3], (const char *) (intptr_t) r[1], (size_t) r[4]);
+      return NULL;
+    case OS_File:
+      switch (r[0])
+        {
+        case 10:
+          snprintf (file_name, sizeof file_name, "%s", (const char *) (intptr_t) r[1]);
+          file_len = r[5] - r[4];
+          memcpy (file_data, (const char *) (intptr_t) r[4], (size_t) file_len);
+          file_type = r[2];
+          return NULL;
+        case 17:
+          r[0] = file_len >= 0 ? 1 : 0;
+          r[4] = file_len;
+          return NULL;
+        case 16:
+          memcpy ((char *) (intptr_t) r[2], file_data, (size_t) file_len);
+          return NULL;
+        case 6:
+          file_deleted++;
+          file_len = -1;
+          return NULL;
+        }
+      return NULL;
+    }
+  return NULL;
+}
+
 static char choices[64];
 const char *plat_choices_dir (void) { return choices; }
 void server_get_status (server_status *st) { *st = fake_status; st->login_set = have_login; }
@@ -105,6 +186,13 @@ static const _kernel_oserror *wimp (int swi, int r[10])
       CHECK (r[1] == 0x4B534154 && strcmp ((const char *) r[2], "RDPServer") == 0,
              "Wimp_Initialise: \"TASK\", RDPServer");
       r[0] = 380; r[1] = 0x1234;
+      {
+        const int *l = (const int *) (intptr_t) r[3];
+        int i;
+        for (i = 0; i < 19 && l[i]; i++)
+          init_msgs[i] = l[i];
+        init_msgs[i] = 0;
+      }
       return NULL;
     case Wimp_CreateIcon:
       memcpy (bar_block, b, sizeof bar_block);
@@ -622,6 +710,211 @@ int main (void)
   shutdowns = leaves = 0;
   wimp_close ();
   CHECK (shutdowns == 1 && leaves == 0, "a Quit 30 s after a shutdown's PreQuit: not that shutdown, it stops");
+
+  /* --- The clipboard (wimpclip.c, 0.3-test8) --- */
+  windows = 0;
+  CHECK (wimp_init (&w) == 0, "started for the clipboard's tests");
+  fake_swi (Wimp_SendMessage, "Wimp_SendMessage", clipswi);
+  fake_swi (Wimp_TransferBlock, "Wimp_TransferBlock", clipswi);
+  fake_swi (OS_File, "OS_File", clipswi);
+  clip_offers = 0;              /* (each quit above offered "nothing") */
+  /* the client copies: we claim the clipboard */
+  clip_client = "Hello, RISC OS";
+  clip_events = SERVER_CLIP_CLIENT_TEXT;
+  nsent = 0;
+  wimp_tick ();
+  CHECK (nsent == 1 && sent[0][4] == 15 && sent[0][5] == 4 && sent_to[0] == 0
+         && sent_reason[0] == 17, "the client copied: Message_ClaimEntity (clipboard) broadcast");
+  /* our own broadcast comes back: still ours */
+  memcpy (b, sent[0], sizeof sent[0]);
+  wimp_event (User_Message, b);
+  CHECK (clip_offers == 0, "our own claim isn't taken as another task's");
+  /* Edit pastes: Message_DataRequest; we offer it: DataSave, &FFF */
+  memset (b, 0, sizeof b);
+  b[0] = 52; b[1] = 0x5678; b[2] = 41; b[4] = 16; b[5] = 0x9000; b[6] = 7; b[7] = 100;
+  b[8] = 200; b[9] = 4; b[10] = 0xFFF; b[11] = -1;
+  nsent = 0;
+  CHECK (wimp_event (User_Message, b) == 0 && nsent == 1, "a paste: answered");
+  CHECK (sent[0][4] == 1 && sent[0][3] == 41 && sent[0][10] == 0xFFF && sent[0][9] == 14
+         && sent[0][5] == 0x9000 && sent[0][6] == 7 && sent_to[0] == 0x5678
+         && sent_reason[0] == 18 && strcmp ((const char *) &sent[0][11], "Clipboard") == 0,
+         "with Message_DataSave: text, 14 bytes, to where it asked, recorded");
+  /* it takes it by RAM, 8 bytes at a time */
+  {
+    int save_ref = sent[0][2];
+    memset (b, 0, sizeof b);
+    b[0] = 28; b[1] = 0x5678; b[2] = 42; b[3] = save_ref; b[4] = 6;
+    b[5] = (int) (intptr_t) ram; b[6] = 8;
+    memset (ram, 0, sizeof ram);
+    nsent = 0;
+    wimp_event (User_Message_Recorded, b);
+    CHECK (nsent == 1 && sent[0][4] == 7 && sent[0][6] == 8 && sent[0][3] == 42
+           && sent_reason[0] == 18 && memcmp (ram, "Hello, R", 8) == 0,
+           "RAMFetch: the first 8 bytes, RAMTransmit recorded (it'll fetch again)");
+    b[2] = 43; b[3] = sent[0][2];
+    b[5] = (int) (intptr_t) (ram + 8);
+    nsent = 0;
+    wimp_event (User_Message_Recorded, b);
+    CHECK (nsent == 1 && sent[0][6] == 6 && sent_reason[0] == 17
+           && memcmp (ram, "Hello, RISC OS", 14) == 0,
+           "then the last 6, RAMTransmit not recorded: all of it");
+    b[2] = 44;
+    nsent = 0;
+    wimp_event (User_Message_Recorded, b);
+    CHECK (nsent == 0, "a RAMFetch after the end: not ours any more");
+  }
+  /* a RAMFetch for no bytes ends it (not fetch, transmit 0, fetch ...) */
+  memset (b, 0, sizeof b);
+  b[0] = 52; b[1] = 0x5678; b[2] = 45; b[4] = 16; b[9] = 4; b[10] = 0xFFF; b[11] = -1;
+  nsent = 0;
+  wimp_event (User_Message, b);
+  {
+    int save_ref = sent[0][2];
+    memset (b, 0, sizeof b);
+    b[0] = 28; b[1] = 0x5678; b[2] = 46; b[3] = save_ref; b[4] = 6;
+    b[5] = (int) (intptr_t) ram; b[6] = 0;
+    nsent = 0;
+    wimp_event (User_Message_Recorded, b);
+    CHECK (nsent == 1 && sent[0][4] == 7 && sent[0][6] == 0 && sent_reason[0] == 17,
+           "a RAMFetch of 0 bytes: RAMTransmit of 0, not recorded: the end");
+    b[2] = 47; b[3] = sent[0][2];
+    nsent = 0;
+    wimp_event (User_Message_Recorded, b);
+    CHECK (nsent == 0, "and no more after it");
+  }
+  /* or by a file it names */
+  memset (b, 0, sizeof b);
+  b[0] = 52; b[1] = 0x5679; b[2] = 51; b[4] = 16; b[9] = 4; b[10] = 0xFFF; b[11] = -1;
+  nsent = 0;
+  wimp_event (User_Message, b);
+  {
+    int save_ref = sent[0][2];
+    memset (b, 0, sizeof b);
+    b[0] = 64; b[1] = 0x5679; b[2] = 52; b[3] = save_ref; b[4] = 2; b[9] = -1; b[10] = 0xFFF;
+    strcpy ((char *) &b[11], "<Wimp$Scrap>");
+    nsent = 0;
+    wimp_event (User_Message, b);
+    CHECK (file_len == 14 && memcmp (file_data, "Hello, RISC OS", 14) == 0
+           && file_type == 0xFFF && strcmp (file_name, "<Wimp$Scrap>") == 0,
+           "DataSaveAck: saved to the file it named, as text");
+    CHECK (nsent == 1 && sent[0][4] == 3 && sent[0][3] == 52 && sent[0][9] == 14
+           && sent_to[0] == 0x5679 && strcmp ((const char *) &sent[0][11], "<Wimp$Scrap>") == 0,
+           "then Message_DataLoad to it");
+    /* it doesn't load it: the DataLoad comes back, the scrap file goes */
+    memcpy (b, sent[0], sizeof sent[0]);
+    file_deleted = 0;
+    wimp_event (User_Message_Acknowledge, b);
+    CHECK (file_deleted == 1, "the DataLoad came back: the scrap file deleted");
+  }
+  /* the client pastes while the clipboard is the client's own */
+  clip_events = SERVER_CLIP_WANT_TEXT;
+  clip_puts = 0;
+  nsent = 0;
+  wimp_tick ();
+  CHECK (clip_puts == 1 && clip_put_len == 14 && nsent == 0,
+         "the client pastes its own text: given straight back, nothing asked of others");
+  /* another task copies: the server is told */
+  memset (b, 0, sizeof b);
+  b[0] = 24; b[1] = 0x7777; b[2] = 60; b[4] = 15; b[5] = 4;
+  wimp_event (User_Message, b);
+  CHECK (clip_offers == 1 && clip_offer_last == 1, "another task claimed the clipboard: offered");
+  memset (b, 0, sizeof b);
+  b[0] = 52; b[1] = 0x5678; b[2] = 61; b[4] = 16; b[9] = 4; b[10] = 0xFFF; b[11] = -1;
+  nsent = 0;
+  wimp_event (User_Message, b);
+  CHECK (nsent == 0, "a paste after that isn't ours to answer");
+  /* the client pastes: we ask for text, it saves to <Wimp$Scrap> */
+  clip_events = SERVER_CLIP_WANT_TEXT;
+  clip_puts = 0;
+  nsent = 0;
+  wimp_tick ();
+  CHECK (nsent == 1 && sent[0][4] == 16 && sent[0][9] == 4 && sent[0][10] == 0xFFF
+         && sent[0][11] == -1 && sent_to[0] == 0 && sent[0][5] == -2 && sent[0][6] == 3
+         && sent_reason[0] == 18,
+         "the client pastes: Message_DataRequest broadcast recorded (text, to our icon)");
+  {
+    int req_ref = sent[0][2], ack;
+    memset (b, 0, sizeof b);
+    b[0] = 56; b[1] = 0x7777; b[2] = 62; b[3] = req_ref; b[4] = 1; b[9] = 9; b[10] = 0xFFF;
+    strcpy ((char *) &b[11], "TextFile");
+    nsent = 0;
+    CHECK (wimp_event (User_Message_Recorded, b) == 0 && nsent == 1 && sent[0][4] == 2
+           && sent[0][3] == 62 && sent[0][9] == -1 && sent_to[0] == 0x7777
+           && strcmp ((const char *) &sent[0][11], "<Wimp$Scrap>") == 0,
+           "its DataSave: DataSaveAck, to <Wimp$Scrap>, unsafe");
+    ack = sent[0][2];
+    memcpy (file_data, "From Edit", 9);
+    file_len = 9;
+    file_deleted = 0;
+    memset (b, 0, sizeof b);
+    b[0] = 64; b[1] = 0x7777; b[2] = 63; b[3] = ack; b[4] = 3; b[9] = 9; b[10] = 0xFFF;
+    strcpy ((char *) &b[11], "<Wimp$Scrap>");
+    nsent = 0;
+    wimp_event (User_Message_Recorded, b);
+    CHECK (clip_puts == 1 && clip_put_len == 9 && strcmp (clip_put_text, "From Edit") == 0,
+           "its DataLoad: the text to the client");
+    CHECK (file_deleted == 1 && nsent == 1 && sent[0][4] == 4 && sent[0][3] == 63,
+           "the scrap file deleted, DataLoadAck sent");
+  }
+  /* nobody has the clipboard any more: the request comes back */
+  clip_events = SERVER_CLIP_WANT_TEXT;
+  clip_puts = 0;
+  nsent = 0;
+  wimp_tick ();
+  memcpy (b, sent[0], sizeof sent[0]);
+  wimp_event (User_Message_Acknowledge, b);
+  CHECK (clip_puts == 1 && clip_put_len == -1, "a DataRequest nobody answered: failed at once");
+  /* nobody answers (but it doesn't come back either) */
+  clip_events = SERVER_CLIP_WANT_TEXT;
+  clip_puts = 0;
+  wimp_tick ();
+  now += 150;
+  wimp_tick ();
+  CHECK (clip_puts == 0, "no answer yet after 1.5 s: still waiting");
+  now += 60;
+  wimp_tick ();
+  CHECK (clip_puts == 1 && clip_put_len == -1, "after 2 s: nothing for the client");
+  /* a second paste while the first is being fetched: the server failed the
+     first itself, so nothing more for it; the second is asked for */
+  clip_events = SERVER_CLIP_WANT_TEXT;
+  wimp_tick ();
+  clip_events = SERVER_CLIP_WANT_TEXT;
+  clip_puts = 0;
+  nsent = 0;
+  wimp_tick ();
+  CHECK (clip_puts == 0 && nsent == 1 && sent[0][4] == 16,
+         "a paste while one is being fetched: asked for again, no failure for it");
+  now += 250;
+  wimp_tick ();
+  /* something other than text */
+  clip_events = SERVER_CLIP_WANT_TEXT;
+  clip_puts = 0;
+  nsent = 0;
+  wimp_tick ();
+  {
+    int req_ref = sent[0][2];
+    memset (b, 0, sizeof b);
+    b[0] = 56; b[1] = 0x7777; b[2] = 70; b[3] = req_ref; b[4] = 1; b[9] = 99; b[10] = 0xAFF;
+    nsent = 0;
+    wimp_event (User_Message_Recorded, b);
+    CHECK (clip_puts == 1 && clip_put_len == -1 && nsent == 0,
+           "a Draw file offered: nothing for the client, not taken");
+  }
+  {
+    int i, has15 = 0, has16 = 0, has6 = 0, hasprequit = 0;
+    for (i = 0; init_msgs[i]; i++)
+      {
+        has15 |= init_msgs[i] == 15;
+        has16 |= init_msgs[i] == 16;
+        has6 |= init_msgs[i] == 6;
+        hasprequit |= init_msgs[i] == 8;
+      }
+    CHECK (has15 && has16 && has6 && hasprequit,
+           "Wimp_Initialise's list: PreQuit and the clipboard's messages");
+  }
+  clip_offer_last = -1;
+  wimp_close ();
+  CHECK (clip_offer_last == 0, "quitting: no more RISC OS text offered to the client");
 
   remove (settings);
   remove (log);

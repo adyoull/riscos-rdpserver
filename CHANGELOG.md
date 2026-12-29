@@ -1,5 +1,95 @@
 # Changelog
 
+## RDPServer 0.3 (29 December 2026)
+
+New
+- The client showed a plain arrow for the pointer, never RISC OS's own.
+  Now it gets the shape RISC OS is using, with its colours: the Wimp's
+  pointers, the hourglass (turning), and none while RISC OS's pointer is
+  off. The module watches shapes being defined (OS_Word 21 on WordV) and
+  chosen (OS_Byte 106 on ByteV); a pointer set before RDPServer started
+  is read from the Wimp's ptr_default sprite. Pointers larger than 32
+  pixels go at half size. The login page keeps the arrow.
+- There was no clipboard. Text can now be copied on either computer and
+  pasted on the other, once logged in (the RDP clipboard channel). The
+  front end claims RISC OS's clipboard for the client's text and fetches
+  a RISC OS program's text when the client pastes. Text only, up to
+  1 MB; RISC OS's Latin1 (with its own characters at &80-&9F) or UTF-8,
+  as the alphabet is; line ends changed both ways. Clients that announce
+  their clipboard again each time it's read (rdesktop), and RISC OS
+  programs that take the clipboard back each time the client is told,
+  are slowed to at most one exchange every few seconds. RDPClient shares
+  the clipboard with `-r clipboard:active`.
+- With MWC loaded, compressing the screen used one core while the
+  others did nothing (about 81 ms for a whole 1920 x 1080 screen at
+  32 bpp on a Pi 4). Now !RDPServer starts up to three threads on MWC's
+  worker cores (`RDPServer$Workers`, 0 to 3) and the module compresses
+  the screen's pieces on them and on the first core together; on a Pi 4
+  a whole screen took 59 ms on one core and 21 ms on four. The pieces
+  are still sent in order from the first core. If a thread doesn't
+  finish a piece within 20 cs, the first core sends it itself and uses
+  no threads until !RDPServer is run again. Without MWC nothing changes.
+  At the first session the Log says how long a whole screen takes on one
+  core and on all of them.
+- New icons: a monitor showing two windows, with a green arrow across
+  them while a client is connected. They have smooth edges, and
+  `!Sprites11` has them at twice the size.
+
+Fixed
+- Running a newer !RDPServer while an older RDPServer module was still
+  loaded (left by a !RDPServer that had been stopped without quitting)
+  kept the old module, and the front end stayed on the icon bar with no
+  server after saying so. Now !Run replaces an older module, and if it
+  can't (another !RDPServer is using it), the front end says why and
+  quits.
+- An abort in the module ("abort on data transfer"), after something had
+  run in the middle of the server's turn for more than 5 seconds, such
+  as another program's work run from a callback, an error box and all:
+  the module took the turn as lost and started the server again on the
+  same stack, and when the turn came back it ran over the new one. Now
+  the server waits for it ("the server is waiting: something is running
+  in the middle of its turn" in the Log). Only a turn that has really
+  gone (a program stopped with Alt-Break) starts the server again.
+- RDPServer's memory never shrank: the "RDPServer" dynamic area grew to
+  whatever a session needed (about 11 MB at 1920 x 1200, 34 MB at
+  3840 x 2160, twice that with the login page shown) and kept it after
+  the client had gone. Now the copy of the screen and the login page
+  each get an area of their own ("RDPServer buffer"), removed as soon as
+  they're not needed, and the "RDPServer" area grows 64 KB at a time
+  and gives free memory back when a client goes and every 5 seconds:
+  about 1.6 MB with no client and 2.6 MB with one, even at 3840 x 2160.
+  Its most is 32 MB (16 MB if RISC OS can't give 32) instead of 128 MB.
+  The Log's memory line says how much is the screen's and how much the
+  rest.
+
+Security
+- Built on xrdp 0.10.8 (was 0.10.6.1), with the security fixes of xrdp
+  0.10.7 and 0.10.8, several of them in the parts RDPServer uses
+  (channel data, Standard RDP Security, the bitmap compressor, drawing
+  orders). RDPServer's own salted-MAC change is dropped, as xrdp does
+  it now; RDPClient's 32 bpp colour depth, which xrdp 0.10.8 refuses, is
+  still taken.
+
+Build
+- The RISC OS program is linked with UnixLib 5.0.3.19 (was 5.0.3.6) and
+  built with riscos-crossdev 1.20 (was 1.10); `.riscos-deps` names v1.21
+  (the same UnixLib). `make UNIXLIB=<folder>` builds the program with
+  another riscos-unixlib release. Pillow is needed for the icons.
+- The module (version 0.43, interface 9) has two more entries, for the
+  MWC threads and the clipboard; it needs the !RDPServer from the same
+  zip.
+- Copyright lines on all of RDPServer's own files.
+
+Tests
+- The emulated RISC OS models dynamic areas shrinking as RISC OS does,
+  several areas, screens up to 4K, pointer definitions on WordV, and
+  something running in the middle of the server's turn (the module test
+  replays the abort above, and the old code aborts in it).
+- The end-to-end tests copy and paste both ways with rdesktop and
+  FreeRDP, refuse a 1.2 million character copy and check the next copy
+  still arrives, check 200 copies on RISC OS in 10 s give only a few
+  offers, and check the pointer's shapes reach the client.
+
 ## RDPServer 0.2 (21 October 2026)
 
 The release: 0.2-rc3 with one fix and the code reorganised to be

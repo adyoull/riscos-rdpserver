@@ -23,11 +23,11 @@ env:
   # RISC OS, the module in the Unicorn emulator.
   BUILD: cd server && tools/fetch.sh && make RCD_DIR=$RCD_DIR all host qemu module check
   ARTIFACTS: server/build/RDPServer-*.zip
-  PACKAGES: "python3-pyelftools"   # tools/modlink.py links the module with it
+  PACKAGES: "python3-pyelftools python3-pil"   # tools/modlink.py links the module with it
   # The end-to-end tests: real RDP clients (rdesktop, FreeRDP) in a virtual
   # X display against the Linux build and the emulated module.
   E2E: cd server && tools/fetch.sh && make RCD_DIR=$RCD_DIR host module && tests/e2e.sh && tests/e2e_module.sh
-  E2E_PACKAGES: "python3-pyelftools xvfb rdesktop freerdp3-x11 imagemagick xdotool"
+  E2E_PACKAGES: "python3-pyelftools python3-pil xvfb rdesktop freerdp3-x11 imagemagick xdotool"
 
 jobs:
   pin:

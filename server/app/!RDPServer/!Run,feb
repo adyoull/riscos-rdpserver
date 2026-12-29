@@ -5,6 +5,8 @@
 | to Absolute (AIF): the icon bar icon, Status and Choices. It needs
 | SharedUnixLibrary and ARMEABISupport; both need CryptRandom for random
 | numbers (all three from PackMan).
+|
+| Copyright (c) 2026 Andrew Youll. MIT licence (see Licences).
 Set RDPServer$Dir <Obey$Dir>
 Set RDPServer$Choices <Choices$Write>.RDPServer
 IfThere <RDPServer$Choices> Then Else CDir <RDPServer$Choices>
@@ -18,8 +20,12 @@ RMEnsure CryptRandom 0.12 Error RDPServer needs the CryptRandom module (0.12 or 
 | desktop shuts down: it serves on, so a client can restart). Its memory
 | is a dynamic area, "RDPServer" (a 1920x1080 32 bpp screen needs about
 | 9 MB for the copy of the screen).
-RMEnsure RDPServer 0.31 RMLoad <RDPServer$Dir>.RDPSMod
-RMEnsure RDPServer 0.31 Error RDPServer's module (RDPSMod) didn't load.
+| An older module left loaded (by a !RDPServer that was stopped without
+| quitting) is removed first; if an older !RDPServer is still using it,
+| that fails and the new front end says so.
+RMEnsure RDPServer 0.43 X RMKill RDPServer
+RMEnsure RDPServer 0.43 RMLoad <RDPServer$Dir>.RDPSMod
+RMEnsure RDPServer 0.43 Error RDPServer's module (RDPSMod) didn't load.
 | An icon on the icon bar (Select: Status, Adjust: Choices, Menu: Info,
 | Status, Choices, Disconnect, Quit).
 | Choices' "Detailed log" (or -v here) puts every mouse button and wheel

@@ -62,6 +62,9 @@ void server_shutdown (void);
 void server_leave_running (void);
 /* Why server_start failed, if it knows (else NULL). */
 const char *server_start_error (void);
+/* 1 if server_start failed in a way trying again won't mend (no module
+   this front end can use, or another front end has it): quit. */
+int server_start_hopeless (void);
 void server_disconnect (void);
 /* The client's socket, or -1 (for rdps_cmd_disconnect). */
 int server_client_socket (void);
@@ -82,6 +85,19 @@ void server_restarting (void);
 void server_shutdown_complete (void);
 int server_restart_done (void);
 void server_get_status (server_status *st);
+
+/* The clipboard (clip.h): the front end's side. server_clip_poll says
+   what's happened since it last asked: the client copied text (take it
+   with server_clip_get: its length; at most size bytes copied), or the
+   client wants RISC OS's text (give it with server_clip_put; text NULL:
+   none to give). server_clip_offer (1): a RISC OS program has claimed
+   the clipboard; (0): nobody, or the front end itself. */
+#define SERVER_CLIP_CLIENT_TEXT 1
+#define SERVER_CLIP_WANT_TEXT 2
+int server_clip_poll (void);
+int server_clip_get (char *buf, int size);
+void server_clip_offer (int elsewhere);
+void server_clip_put (const char *text, int len);
 void server_set_message_hook (void (*hook) (const char *line));
 
 /* Runs until stopped (Escape in the task window) or max_seconds, the

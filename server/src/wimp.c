@@ -20,6 +20,7 @@
 #include "auth.h"
 #include "server.h"
 #include "wimp.h"
+#include "wimpclip.h"
 
 #define APP_NAME "RDPServer"
 #define TASK_WORD 0x4B534154          /* "TASK" */
@@ -106,6 +107,7 @@ static unsigned shutdown_at;    /* when it came: the Quit must follow within
                                    cancelled and some later Quit */
 #define SHUTDOWN_CS 3000
 static int quit_by_message;     /* we're quitting because of Message_Quit */
+static int give_up;             /* the module can't be used: quit after saying so */
 static char bar_sprite[13] = "!rdpserver";
 static int bar_icon = -1, bar_on;
 static unsigned next_refresh;
@@ -640,6 +642,9 @@ start_server (void)
         snprintf (t, sizeof t, "RDPServer can't listen on port %s (is another "
                   "server using it?). Choose another port in Choices.", port_text);
       wimp_report (t);
+      /* (no server can run: an icon on the icon bar would only mislead) */
+      if (server_start_hopeless ())
+        give_up = 1;
     }
   refresh_due = 1;
 }
@@ -903,8 +908,13 @@ wimp_event (int reason, int *b)
           show_menu (last_menu_x);
       }
       break;
+    case User_Message_Acknowledge:
+      wclip_bounce (b);
+      break;
     case User_Message:
     case User_Message_Recorded:
+      if (wclip_message (reason, b))
+        break;
       if (b[4] == Message_Quit)
         {
           quit_by_message = 1;
@@ -929,6 +939,8 @@ wimp_tick (void)
   unsigned now = plat_time_cs ();
   server_status st;
 
+  if (running)
+    wclip_tick ();
   server_get_status (&st);
   if ((st.connected || st.connecting) != bar_on || refresh_due
       || (int) (now - next_refresh) >= 0)
@@ -943,7 +955,7 @@ wimp_tick (void)
 int
 wimp_init (const wimp_setup *w)
 {
-  static const int messages[] = { Message_PreQuit, 0 };   /* and Message_Quit */
+  static int messages[16] = { Message_PreQuit };   /* and Message_Quit */
   int i;
 
   setup = w;
@@ -955,6 +967,8 @@ wimp_init (const wimp_setup *w)
   shutdown_seen = quit_by_message = 0;
   ring_next = 0;
   memset (ring, 0, sizeof ring);
+  /* the clipboard's (wimpclip.c), then the end of the list */
+  messages[1 + wclip_messages (messages + 1, 14)] = 0;
   snprintf (bar_sprite, sizeof bar_sprite, "!rdpserver");
   snprintf (port_text, sizeof port_text, "%d", wimp_read_port (w->settings_file, 3389));
   w->opt->mute_local = wimp_read_mute (w->settings_file, 0);
@@ -976,6 +990,7 @@ wimp_init (const wimp_setup *w)
     return 1;
   if (create_status () || create_choices () || create_info () || create_iconbar_icon ())
     return 1;
+  wclip_init (task, bar_icon);
   if (log_out)
     fprintf (log_out, "RDPServer %s\n", w->version);
   start_server ();
@@ -999,6 +1014,7 @@ wimp_close (void)
     }
   else
     server_shutdown ();
+  wclip_close ();
   running = 0;
   server_set_message_hook (NULL);
   if (log_out)
@@ -1018,7 +1034,7 @@ wimp_run (const wimp_setup *w)
       wimp_close ();
       return 1;
     }
-  while (!quit)
+  while (!quit && !give_up)
     {
       /* Sleeps until the server next needs to run, or something happens
          on the desktop: null events come no sooner than that. */

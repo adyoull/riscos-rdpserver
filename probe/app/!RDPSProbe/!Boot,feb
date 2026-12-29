@@ -1,2 +1,4 @@
 | !Boot for !RDPSProbe
+|
+| Copyright (c) 2026 Andrew Youll. MIT licence (see !Help).
 Set RDPSProbe$Dir <Obey$Dir>

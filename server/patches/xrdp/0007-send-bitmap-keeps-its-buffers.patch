@@ -1,6 +1,8 @@
---- a/libxrdp/libxrdp.c	2026-10-15 07:52:29.514144610 +0100
-+++ b/libxrdp/libxrdp.c	2026-10-15 07:52:29.532743409 +0100
-@@ -424,6 +424,12 @@
+diff --git a/libxrdp/libxrdp.c b/libxrdp/libxrdp.c
+index b2a5d93..6c63182 100644
+--- a/libxrdp/libxrdp.c
++++ b/libxrdp/libxrdp.c
+@@ -450,6 +450,12 @@ libxrdp_send_bitmap(struct xrdp_session *session, int width, int height,
      struct stream *s = (struct stream *)NULL;
      struct stream *temp_s = (struct stream *)NULL;
      tui32 pixel;
@@ -13,7 +15,7 @@
  
      LOG_DEVEL(LOG_LEVEL_DEBUG, "libxrdp_send_bitmap: sending bitmap");
      Bpp = (bpp + 7) / 8;
-@@ -447,13 +453,21 @@
+@@ -473,13 +479,21 @@ libxrdp_send_bitmap(struct xrdp_session *session, int width, int height,
  
      LOG_DEVEL(LOG_LEVEL_DEBUG, "libxrdp_send_bitmap: bpp %d Bpp %d line_bytes %d "
                "server_line_bytes %d", bpp, Bpp, line_bytes, server_line_bytes);
@@ -37,7 +39,7 @@
          init_stream(temp_s, 65536);
          i = 0;
  
-@@ -587,7 +601,6 @@
+@@ -614,7 +628,6 @@ libxrdp_send_bitmap(struct xrdp_session *session, int width, int height,
              }
          }
  
@@ -45,7 +47,7 @@
      }
      else
      {
-@@ -692,7 +705,6 @@
+@@ -719,7 +732,6 @@ libxrdp_send_bitmap(struct xrdp_session *session, int width, int height,
          }
      }
  

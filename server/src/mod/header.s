@@ -39,8 +39,8 @@ module_base:
 @ &34: the front end's table (modapi.h)
 table:
         .word   0x73504452                      @ "RDPs"
-        .word   7                               @ interface version (7: SET_VERBOSE)
-        .word   13                              @ entries
+        .word   9                               @ interface version (9: CLIP)
+        .word   15                              @ entries
         .word   e_attach - module_base
         .word   e_detach - module_base
         .word   e_set_file - module_base
@@ -54,6 +54,8 @@ table:
         .word   e_set_tls - module_base
         .word   e_set_sound - module_base
         .word   e_set_verbose - module_base
+        .word   e_workers - module_base
+        .word   e_clip - module_base
         .if     table - module_base - 0x34
         .error  "the table must follow the module header (&34)"
         .endif
@@ -70,7 +72,7 @@ bss_start:      .word   0
 bss_end:        .word   0
 
 title:  .asciz  "RDPServer"
-help:   .asciz  "RDPServer\t0.33 (21 Oct 2026) RDP server (the !RDPServer front end runs it)"
+help:   .asciz  "RDPServer\t0.43 (29 Dec 2026) RDP server (the !RDPServer front end runs it)"
         .balign 4
 flags:  .word   1                               @ 32-bit compatible
 
@@ -177,6 +179,8 @@ mod_callback_veneer:
 @ and the flags and interrupt state are put back before passing on.
         .global mod_bytev_veneer
 mod_bytev_veneer:
+        teq     r0, #106                        @ OS_Byte 106: the pointer's shape chosen
+        beq     bytev_pointer
         teq     r0, #0x81
         movne   pc, lr
         teq     r1, #0
@@ -202,6 +206,36 @@ mod_bytev_veneer:
         mov     pc, lr                          @ pass on to the OS_Byte
 errorbox_open_addr:
         .word   mod_errorbox_open
+
+@ OS_Byte 106 (R1: the shape, 0 off; bit 7 unlinked): noted for the
+@ client (ptrcap.c), and passed on. (+2: ptrcap.c's count stays even.)
+bytev_pointer:
+        stmfd   sp!, {r0, r2}
+        ldr     r0, ptr_select_addr
+        str     r1, [r0]
+        ldr     r0, ptr_seq_addr
+        ldr     r2, [r0]
+        add     r2, r2, #2
+        str     r2, [r0]
+        ldmfd   sp!, {r0, r2}
+        mov     pc, lr
+ptr_select_addr:
+        .word   mod_ptr_select
+ptr_seq_addr:
+        .word   mod_ptr_seq
+
+@ --- WordV: OS_Word 21 (R1: its block); reason 0 defines a pointer shape,
+@ which ptrcap.c copies (it may be in an interrupt: copies only). Every
+@ register is put back, and the call passed on.
+        .global mod_wordv_veneer
+mod_wordv_veneer:
+        teq     r0, #21
+        movne   pc, lr
+        stmfd   sp!, {r0-r3, r12, lr}
+        mov     r0, r1
+        bl      mod_wordv_pointer
+        ldmfd   sp!, {r0-r3, r12, lr}
+        mov     pc, lr
 
 @ --- the front end's entries: USR mode in, SVC mode for the C, USR out ----
         .macro  ENTRY name, cfunc
@@ -236,6 +270,8 @@ errorbox_open_addr:
         ENTRY   e_set_tls, mod_set_require_tls
         ENTRY   e_set_sound, mod_set_sound
         ENTRY   e_set_verbose, mod_set_verbose
+        ENTRY   e_workers, mod_workers
+        ENTRY   e_clip, mod_clip
 
 @ --- capturing the sound (sndcap.c) ----------------------------------------
 @ A SharedSound "process" handler can't hear everything: SharedSound calls

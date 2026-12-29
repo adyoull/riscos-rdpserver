@@ -1,7 +1,8 @@
 /* RDPServer: an 8x8 bitmap font for the login screen, characters 32 to 126.
  From font8x8 by Daniel Hepper (based on Marcel Sondaar's and IBM's VGA
  fonts), public domain: https://github.com/dhepper/font8x8. Each glyph is
- 8 rows, top first; bit 0 of a row is its leftmost pixel. */
+ 8 rows, top first; bit 0 of a row is its leftmost pixel. The font is
+ public domain; this file's arrangement of it: Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE). */
 #include "font8x8.h"
 
 const unsigned char font8x8[95][8] = {

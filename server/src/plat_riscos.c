@@ -403,3 +403,19 @@ plat_choices_dir (void)
 {
   return "<RDPServer$Choices>";
 }
+
+void
+plat_workers_start (void)
+{
+}
+
+/* The alphabet is UTF8 (OS_Byte 71 with R1 = 127 reads its number: 111
+   is UTF8), so text is UTF-8, not Latin1 (clip.h). */
+int
+plat_alphabet_utf8 (void)
+{
+  int r1 = 0;
+  if (_swix (OS_Byte, _INR (0, 1) | _OUT (1), 71, 127, &r1))
+    return 0;
+  return r1 == 111;
+}

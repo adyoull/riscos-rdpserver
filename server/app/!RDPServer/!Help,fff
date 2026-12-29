@@ -1,4 +1,4 @@
-RDPServer 0.2
+RDPServer 0.3
 =====================================
 
 Lets you use this RISC OS desktop from another computer with Remote
@@ -21,7 +21,8 @@ Using it
 Double-click !RDPServer. Its icon appears on the icon bar, and it
 listens on port 3389. The first time, it makes this computer's key
 (stored in Choices:RDPServer); that can take a minute, with the
-hourglass showing. The icon changes while a client is connected.
+hourglass showing. While a client is connected, the icon has a green
+arrow across its screen.
 
   Select on the icon   the Status window: what it's doing; the client
                        (its address and computer name), the user, how
@@ -118,6 +119,25 @@ at once, also while a client is connected.
 If a program changes the sample rate while a client is listening, the
 sound to that client stops until it connects again.
 
+Clipboard
+---------
+Text copied on either computer can be pasted on the other, once the
+client has logged in (the client must share its clipboard, as Windows
+App, Remote Desktop Connection, FreeRDP and rdesktop do by default, and
+RDPClient with -r clipboard:active). Copy in Edit, StrongED or another RISC OS
+program and paste on the client, or copy on the client and paste into a
+RISC OS program. Text only, up to 1 MB. Characters RISC OS's alphabet
+hasn't got (with the usual Latin1) become "?"; with the UTF8 alphabet
+everything goes. RDPServer's Wimp task has the clipboard while it holds
+the client's text. Text copied on rdesktop can take a few seconds to
+arrive (it's asked for every few seconds).
+
+The pointer
+-----------
+The client shows RISC OS's own pointer: its shape and colours, the
+hourglass, the caret and drag pointers, and none when a program turns
+the pointer off. A pointer larger than 32 pixels is shown at half size.
+
 Connecting
 ----------
 On the other computer, connect to this computer's IP address:
@@ -191,11 +211,9 @@ What isn't done yet
   require it won't connect. Windows App and mstsc don't by default.
 - Only changed areas are sent, but there's no bitmap cache yet, and no
   quick handling of window moves and scrolling.
-- The clipboard, and file or printer sharing.
+- File or printer sharing; the clipboard is text only.
 - H.264: video is sent as ordinary screen updates, so it uses a lot of
   the network and isn't smooth at large sizes.
-- The pointer shape: the client shows a plain arrow (sent by RDPServer,
-  so clients such as RDPClient show one too), not RISC OS's own pointer.
 - RDP 4 clients (RDPClient with its "RDP4" option ticked) can't connect.
 - Video and 3D shown in a hardware overlay (VideoOverlay, and EGL
   programs such as Reel, ReelEGL and Mesa games) appear on the client as
@@ -257,6 +275,9 @@ To try other settings, *Set any of these and start RDPServer again:
                          words at a time, 3 by NEON (normally the
                          quickest is used)
   RDPServer$NEON         0 not to use NEON at all
+  RDPServer$Workers      how many of MWC's cores to compress on (0 to 3;
+                         3); 0: only the first core (quit !RDPServer
+                         and run it again for a change to take effect)
   RDPServer$Fills        0 to send areas of one colour as bitmaps
   RDPServer$BulkCompress 0 not to bulk compress (MPPC): more to send,
                          less work here
@@ -269,13 +290,26 @@ To try other settings, *Set any of these and start RDPServer again:
 
 Memory
 ------
-RDPServer keeps a copy of the screen (4 bytes a pixel in 32 bpp modes:
-about 9 MB at 1920 x 1080, 33 MB at 3840 x 2160) in a dynamic area of
-its own, "RDPServer", which grows as needed up to 128 MB; the login page
-needs as much again while it's shown. When a client comes up, the Log
-says how much RDPServer has. If RISC OS has no more to give it, the
-session ends and the Log says "out of memory": free some memory (quit
-programs), or use a screen mode with fewer pixels or colours.
+RDPServer uses as little memory as it can. With no client connected it
+has about 1.5 MB, in a dynamic area called "RDPServer" (up to 32 MB).
+While a client is connected it also keeps a copy of the screen (4 bytes
+a pixel in 32 bpp modes: about 9 MB at 1920 x 1080, 33 MB at 3840 x
+2160) in an area called "RDPServer buffer", exactly its size; the login
+page has one too while it's shown. Each is given back to RISC OS as soon
+as it's no longer needed, and the "RDPServer" area shrinks again after a
+session. When a client comes up, the Log says how much RDPServer has. If
+RISC OS has no more to give it, the session ends and the Log says "out
+of memory": free some memory (quit programs), or use a screen mode with
+fewer pixels or colours.
+
+With MWC loaded (the module that runs programs' threads on the other
+cores), !RDPServer starts up to three threads on MWC's cores, and the
+screen's pieces are compressed on those cores and the first one
+together, so a big change is sent sooner. The Log says so ("MWC: 3
+threads started ...", "compressing on 4 cores"), and at the end of a
+session how many pieces each did. This uses another 1.25 MB while a
+client is connected. Without MWC everything is done on the first core,
+as before.
 
 Reporting problems
 ------------------

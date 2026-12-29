@@ -3,7 +3,7 @@
    (and any POSIX system, for the Linux test build). IPv4 only; no Unix
    domain or VSOCK sockets, no processes, no shared memory.
 
-   What each call returns follows xrdp 0.10.6's os_calls.c.
+   What each call returns follows xrdp 0.10.8's os_calls.c.
 
    Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE). */
 #include <stdarg.h>
@@ -511,6 +511,36 @@ g_file_get_size (const char *filename)
   if (stat (filename, &st) == 0)
     return (int) st.st_size;
   return -1;
+}
+
+/* --- memory kept out of swap (xrdp 0.10.7) ------------------------------------
+   RISC OS doesn't page memory out, and the Linux test build doesn't need
+   it: ordinary memory, cleared. With g_pagesize 0, libxrdp asks for no
+   quota. (xrdp_sec clears itself before g_free_nonpaged, as upstream.) */
+
+void *
+g_malloc_nonpaged (size_t size)
+{
+  return calloc (1, size ? size : 1);
+}
+
+void
+g_free_nonpaged (void *addr, size_t size)
+{
+  (void) size;
+  free (addr);
+}
+
+size_t
+g_pagesize (void)
+{
+  return 0;
+}
+
+void
+g_request_nonpaged (unsigned int pagecount)
+{
+  (void) pagecount;
 }
 
 /* --- threads: there's only one --------------------------------------------- */

@@ -14,6 +14,7 @@
 #include "pixels.h"
 #include "capture.h"
 #include "encspeed.h"
+#include "tiles.h"
 
 #define TILE 64
 #define MAX_TILES 64
@@ -242,4 +243,102 @@ unsigned
 rdps_enc_ms (unsigned screen_tiles, unsigned tps)
 {
   return tps ? (unsigned) ((unsigned long) screen_tiles * 1000 / tps) : 0;
+}
+
+/* With threads on MWC's cores (tiles.h): compressing the same tiles (the
+   middle 64 rows at depth cbpp) in batches through tiles_run, first on this
+   core alone, then on every core; tiles a second each way, and whether
+   every tile came out the same both ways. Run at a session's start, when
+   the threads and slots are there. */
+static unsigned
+tile_sum (const tile_job *j)
+{
+  unsigned v = (unsigned) j->lines * 977u + (unsigned) j->bytes;
+  int i;
+  for (i = 0; i < j->bytes; i++)
+    v = (v << 5 | v >> 27) ^ j->out[i];
+  return v;
+}
+
+static unsigned
+cores_rate (rdps_tiles *t, const unsigned char *conv, int ntiles, int cbpp, unsigned cs,
+            unsigned *sums, int check)
+{
+  size_t n = (size_t) TILE * TILE * (size_t) pix_client_bytes (cbpp);
+  unsigned t0 = plat_time_cs (), now;
+  unsigned long done = 0;
+  int passes = 0, k;
+  do
+    {
+      for (k = 0; k < ntiles; k++)
+        {
+          tile_job *j = &t->job[k];
+          memcpy (j->in, conv + (size_t) k * TILE * TILE * 4, n);
+          j->x = k * TILE;
+          j->y = 0;
+          j->w = j->h = TILE;
+        }
+      tiles_run (ntiles, cbpp);
+      for (k = 0; k < ntiles && passes == 0; k++)
+        {
+          if (check && sums[k] != tile_sum (&t->job[k]))
+            sums[k] = ~0u;          /* (marked different) */
+          else if (!check)
+            sums[k] = tile_sum (&t->job[k]);
+        }
+      done += (unsigned long) ntiles;
+      passes++;
+      now = plat_time_cs ();
+    }
+  while ((int) (now - t0) < (int) cs && passes < 10000 && !t->broken);
+  return now == t0 ? 0 : (unsigned) (done * 100 / (now - t0));
+}
+
+int
+rdps_encode_speed_cores (const rdps_screen *scr, pix_format fmt, int cbpp, unsigned cs,
+                         unsigned *one_tps, unsigned *all_tps, int *same,
+                         unsigned *screen_tiles)
+{
+  rdps_tiles *t = rdps_tiles_cb;
+  unsigned char *band, *conv;
+  unsigned sums[TILE_BATCH];
+  size_t row_bytes;
+  int ntiles, i, bits, workers, ok = -1;
+
+  *one_tps = *all_tps = 0;
+  *same = 0;
+  if (!tiles_usable () || scr->width < TILE || scr->height < TILE || pix_is_palette (fmt))
+    return -1;
+  bits = 1 << scr->log2bpp;
+  row_bytes = ((size_t) scr->width * (size_t) bits) / 8;
+  ntiles = scr->width / TILE;
+  if (ntiles > TILE_BATCH)
+    ntiles = TILE_BATCH;
+  band = malloc (row_bytes * TILE);
+  conv = malloc ((size_t) ntiles * TILE * TILE * 4);
+  if (band && conv)
+    {
+      int y0 = scr->height / 2 - TILE / 2;
+      for (i = 0; i < TILE; i++)
+        cap_copy (band + row_bytes * (size_t) i, scr->base + (size_t) (y0 + i) * scr->stride,
+                  row_bytes);
+      for (i = 0; i < ntiles; i++)
+        pix_convert (fmt, band + (size_t) i * TILE * bits / 8, row_bytes, TILE, TILE, cbpp,
+                     conv + (size_t) i * TILE * TILE * 4);
+      workers = t->workers;
+      t->workers = 0;               /* (this core alone: none woken) */
+      *one_tps = cores_rate (t, conv, ntiles, cbpp, cs, sums, 0);
+      t->workers = workers;
+      *all_tps = cores_rate (t, conv, ntiles, cbpp, cs, sums, 1);
+      *same = 1;
+      for (i = 0; i < ntiles; i++)
+        if (sums[i] == ~0u)
+          *same = 0;
+      *screen_tiles = (unsigned) (((scr->width + TILE - 1) / TILE)
+                                  * ((scr->height + TILE - 1) / TILE));
+      ok = t->broken ? -1 : 0;
+    }
+  free (band);
+  free (conv);
+  return ok;
 }

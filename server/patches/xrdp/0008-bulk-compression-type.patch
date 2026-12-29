@@ -1,6 +1,8 @@
---- a/libxrdp/xrdp_sec.c	2026-10-15 08:10:33.317850874 +0100
-+++ b/libxrdp/xrdp_sec.c	2026-10-15 08:10:33.333535706 +0100
-@@ -719,9 +719,17 @@
+diff --git a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
+index 6f95c1f..cf39cd6 100644
+--- a/libxrdp/xrdp_sec.c
++++ b/libxrdp/xrdp_sec.c
+@@ -753,9 +753,17 @@ xrdp_sec_process_logon_info(struct xrdp_sec *self, struct stream *s)
      {
          LOG_DEVEL(LOG_LEVEL_DEBUG, "[MS-RDPBCGR] TS_INFO_PACKET flag INFO_COMPRESSION found, "
                    "CompressionType 0x%1.1x", (flags & 0x00001E00) >> 9);

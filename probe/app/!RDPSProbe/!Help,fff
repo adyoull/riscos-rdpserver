@@ -33,4 +33,4 @@ From the command line:  RDPSProbe [-p] [-k] [-t centiseconds] [-o file]
 
 Parts of this program were written with the help of an AI assistant.
 
-Licence: MIT. Andrew Youll, 2026.
+Copyright (c) 2026 Andrew Youll. Licence: MIT.

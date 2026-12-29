@@ -8,6 +8,7 @@
 
    Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE). */
 #include "srv.h"
+#include "tiles.h"
 
 
 volatile int server_stop;
@@ -229,6 +230,7 @@ server_start (const server_options *o)
     }
   s->running = 1;
   say ("listening on port %s", o->port);
+  plat_workers_start ();
   {
     /* TLS: the certificate's fingerprints, to compare with what a client
        shows the first time it connects (the certificate is self-signed:
@@ -287,6 +289,13 @@ step_memory (server *s, int *mem_ok)
           session_end (s, "out of memory (see the line before)");
           return 0;
         }
+    }
+  /* Free memory back to RISC OS now and then (the login page once it's
+     gone, libxrdp's buffers after a burst). */
+  if ((int) (plat_time_cs () - s->next_trim) >= 0)
+    {
+      plat_memory_trim ();
+      s->next_trim = plat_time_cs () + 500;
     }
   *mem_ok = plat_memory_reserve (MEMORY_RESERVE) == 0;
   if (!*mem_ok && !s->mem_refusing)
@@ -521,6 +530,8 @@ step_keepalive (server *s, unsigned now)
     {
       phase (s, "sound");
       sound_step (&s->snd);
+      phase (s, "clipboard");
+      clip_step (&s->clip);
     }
   /* While the client hasn't taken what we sent, don't send more: the
      changes wait as dirty tiles, so a slow link gets fewer, later frames
@@ -825,7 +836,34 @@ server_set_verbose (int on)
     return;
   s->verbose = on != 0;
   s->snd.verbose = s->verbose;
+  s->clip.verbose = s->verbose;
   say (s->verbose ? "detailed log on" : "detailed log off");
+}
+
+/* The clipboard: the front end's side (clip.c keeps it; the server's
+   turn sends anything due). */
+int
+server_clip_poll (void)
+{
+  return clip_poll ();
+}
+
+int
+server_clip_get (char *buf, int size)
+{
+  return clip_get (buf, size);
+}
+
+void
+server_clip_offer (int elsewhere)
+{
+  clip_offer (elsewhere);
+}
+
+void
+server_clip_put (const char *text, int len)
+{
+  clip_put (text, len);
 }
 
 /* (Only a flag: called from the front end, it mustn't send anything
@@ -871,6 +909,7 @@ server_finish (void)
   rdps_tls_forget ();
   say ("stopped (%u tiles sent)", s->tiles_sent);
   log_end ();
+  plat_memory_trim ();          /* what the stop freed, back to RISC OS */
 }
 
 /* The server thread was lost in the middle of something (srvthread.c's
@@ -885,9 +924,13 @@ server_abandon (void)
   server *s = &srv;
   release_all (s);
   sound_stop (&s->snd, 0);         /* the handler out, this computer unmuted */
+  s->clip.in = NULL;               /* (left: it may be half made) */
+  s->clip.ready = 0;
+  s->clip.chan = -1;
   server_arc_connection_ended ();
   cap_free (&s->cap);
   free (s->tilebuf);
+  tiles_session_end ();
   if (s->waiting)
     {
       s->waiting->sck = -1;     /* the module closes the sockets */
@@ -916,4 +959,10 @@ const char *
 server_start_error (void)
 {
   return NULL;
+}
+
+int
+server_start_hopeless (void)
+{
+  return 0;
 }

@@ -1,6 +1,7 @@
-diff -ruN a/common/ms-rdpbcgr.h b/common/ms-rdpbcgr.h
---- a/common/ms-rdpbcgr.h	2026-10-14 11:22:10.141314833 +0100
-+++ b/common/ms-rdpbcgr.h	2026-10-14 17:59:05.413547991 +0100
+diff --git a/common/ms-rdpbcgr.h b/common/ms-rdpbcgr.h
+index 73bb9ab..c9d333d 100644
+--- a/common/ms-rdpbcgr.h
++++ b/common/ms-rdpbcgr.h
 @@ -66,6 +66,8 @@
  #define SEC_TAG_SRV_INFO       0x0c01 /* SC_CORE */
  #define SEC_TAG_SRV_CRYPT      0x0c02 /* SC_SECURITY */
@@ -19,7 +20,7 @@ diff -ruN a/common/ms-rdpbcgr.h b/common/ms-rdpbcgr.h
  #define RNS_UD_CS_SUPPORT_DYNVC_GFX_PROTOCOL 0x0100
  #define RNS_UD_CS_SUPPORT_SKIP_CHANNELJOIN   0x0800
  
-@@ -477,6 +481,9 @@
+@@ -478,6 +482,9 @@
  #define SEC_INFO_PKT                   0x0040
  #define SEC_LICENSE_PKT                0x0080
  #define SEC_LICENSE_ENCRYPT_CS         0x0280
@@ -29,10 +30,11 @@ diff -ruN a/common/ms-rdpbcgr.h b/common/ms-rdpbcgr.h
  
  /* Slow-Path Input Event: messageType (2.2.8.1.1.3.1.1) */
  /* TODO: to be renamed */
-diff -ruN a/common/xrdp_client_info.h b/common/xrdp_client_info.h
---- a/common/xrdp_client_info.h	2026-10-14 11:22:10.158638206 +0100
-+++ b/common/xrdp_client_info.h	2026-10-14 17:59:05.413794149 +0100
-@@ -263,6 +263,15 @@
+diff --git a/common/xrdp_client_info.h b/common/xrdp_client_info.h
+index b25eb10..4926e47 100644
+--- a/common/xrdp_client_info.h
++++ b/common/xrdp_client_info.h
+@@ -263,6 +263,15 @@ struct xrdp_client_info
      int arc_logon_id;
      char arc_verifier[16];
      char arc_client_random[32];
@@ -48,13 +50,15 @@ diff -ruN a/common/xrdp_client_info.h b/common/xrdp_client_info.h
  };
  
  enum xrdp_encoder_flags
-diff -ruN a/libxrdp/libxrdp.c b/libxrdp/libxrdp.c
---- a/libxrdp/libxrdp.c	2026-10-14 11:22:10.156433893 +0100
-+++ b/libxrdp/libxrdp.c	2026-10-14 17:59:05.414435661 +0100
-@@ -1213,6 +1213,68 @@
+diff --git a/libxrdp/libxrdp.c b/libxrdp/libxrdp.c
+index 1de5454..b2a5d93 100644
+--- a/libxrdp/libxrdp.c
++++ b/libxrdp/libxrdp.c
+@@ -1239,6 +1239,68 @@ libxrdp_reset(struct xrdp_session *session)
+     return 0;
  }
  
- /*****************************************************************************/
++/*****************************************************************************/
 +/* RDPServer: keep-alive (see libxrdpinc.h) */
 +int EXPORT_CC
 +libxrdp_keepalive_caps(struct xrdp_session *session)
@@ -116,14 +120,14 @@ diff -ruN a/libxrdp/libxrdp.c b/libxrdp/libxrdp.c
 +                                    SEC_AUTODETECT_REQ, d, 6) != 0 ? -1 : 0;
 +}
 +
-+/*****************************************************************************/
+ /*****************************************************************************/
  int EXPORT_CC
  libxrdp_orders_send_raw_bitmap2(struct xrdp_session *session,
-                                 int width, int height, int bpp, char *data,
-diff -ruN a/libxrdp/libxrdp.h b/libxrdp/libxrdp.h
---- a/libxrdp/libxrdp.h	2026-10-14 11:22:10.153655860 +0100
-+++ b/libxrdp/libxrdp.h	2026-10-14 17:59:05.415208949 +0100
-@@ -395,6 +395,9 @@
+diff --git a/libxrdp/libxrdp.h b/libxrdp/libxrdp.h
+index c025e00..8d99b83 100644
+--- a/libxrdp/libxrdp.h
++++ b/libxrdp/libxrdp.h
+@@ -406,6 +406,9 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan);
  int
  xrdp_sec_send(struct xrdp_sec *self, struct stream *s, int chan);
  int
@@ -133,10 +137,11 @@ diff -ruN a/libxrdp/libxrdp.h b/libxrdp/libxrdp.h
  xrdp_sec_process_mcs_data(struct xrdp_sec *self);
  int
  xrdp_sec_incoming(struct xrdp_sec *self);
-diff -ruN a/libxrdp/libxrdpinc.h b/libxrdp/libxrdpinc.h
---- a/libxrdp/libxrdpinc.h	2026-10-14 11:22:10.114280393 +0100
-+++ b/libxrdp/libxrdpinc.h	2026-10-14 17:59:05.415696372 +0100
-@@ -201,6 +201,18 @@
+diff --git a/libxrdp/libxrdpinc.h b/libxrdp/libxrdpinc.h
+index 0a19fe3..544b55c 100644
+--- a/libxrdp/libxrdpinc.h
++++ b/libxrdp/libxrdpinc.h
+@@ -227,6 +227,18 @@ libxrdp_orders_send_font(struct xrdp_session *session,
                           int font_index, int char_index);
  int
  libxrdp_reset(struct xrdp_session *session);
@@ -155,10 +160,11 @@ diff -ruN a/libxrdp/libxrdpinc.h b/libxrdp/libxrdpinc.h
  int
  libxrdp_orders_send_raw_bitmap2(struct xrdp_session *session,
                                  int width, int height, int bpp, char *data,
-diff -ruN a/libxrdp/xrdp_mcs.c b/libxrdp/xrdp_mcs.c
---- a/libxrdp/xrdp_mcs.c	2026-10-14 11:22:10.112608182 +0100
-+++ b/libxrdp/xrdp_mcs.c	2026-10-14 18:26:36.227155594 +0100
-@@ -1040,6 +1040,31 @@
+diff --git a/libxrdp/xrdp_mcs.c b/libxrdp/xrdp_mcs.c
+index 10396df..13294e6 100644
+--- a/libxrdp/xrdp_mcs.c
++++ b/libxrdp/xrdp_mcs.c
+@@ -1051,6 +1051,31 @@ xrdp_mcs_out_gcc_data(struct xrdp_sec *self)
              "will not be sent a [MS-RDPBCGR] TS_UD_SC_SEC1 message.",
              self->rsa_key_bytes);
      }
@@ -190,7 +196,7 @@ diff -ruN a/libxrdp/xrdp_mcs.c b/libxrdp/xrdp_mcs.c
      s_mark_end(s);
  
      gcc_size = (int)(s->end - ud_ptr) | 0x8000;
-@@ -1141,6 +1166,11 @@
+@@ -1152,6 +1177,11 @@ handle_channel_join_requests(struct xrdp_mcs *self,
           * virtual channels, plus the user channel (self->chanid) and
           * the I/O channel (MCS_GLOBAL_CHANNEL) */
          expected_join_count = self->channel_list->count + 2;
@@ -202,7 +208,7 @@ diff -ruN a/libxrdp/xrdp_mcs.c b/libxrdp/xrdp_mcs.c
      }
  
      unsigned int actual_join_count = 0;
-@@ -1163,6 +1193,14 @@
+@@ -1174,6 +1204,14 @@ handle_channel_join_requests(struct xrdp_mcs *self,
                    "Received [ITU-T T.125] ChannelJoinRequest "
                    "initiator 0x%4.4x, channelId 0x%4.4x", userid, chanid);
          ++actual_join_count;
@@ -217,10 +223,11 @@ diff -ruN a/libxrdp/xrdp_mcs.c b/libxrdp/xrdp_mcs.c
  
          if (xrdp_mcs_send_cjcf(self, userid, chanid) != 0)
          {
-diff -ruN a/libxrdp/xrdp_rdp.c b/libxrdp/xrdp_rdp.c
---- a/libxrdp/xrdp_rdp.c	2026-10-14 11:22:10.113190856 +0100
-+++ b/libxrdp/xrdp_rdp.c	2026-10-14 17:59:05.416219645 +0100
-@@ -53,6 +53,7 @@
+diff --git a/libxrdp/xrdp_rdp.c b/libxrdp/xrdp_rdp.c
+index 44c2d54..eb0d8f8 100644
+--- a/libxrdp/xrdp_rdp.c
++++ b/libxrdp/xrdp_rdp.c
+@@ -54,6 +54,7 @@ xrdp_rdp_read_config(const char *xrdp_ini, struct xrdp_client_info *client_info)
      client_info->xrdp_keyboard_overrides.type = -1;
      client_info->xrdp_keyboard_overrides.subtype = -1;
      client_info->xrdp_keyboard_overrides.layout = -1;
@@ -228,7 +235,7 @@ diff -ruN a/libxrdp/xrdp_rdp.c b/libxrdp/xrdp_rdp.c
  
      /* initialize (zero out) local variables: */
      items = list_create();
-@@ -145,6 +146,10 @@
+@@ -146,6 +147,10 @@ xrdp_rdp_read_config(const char *xrdp_ini, struct xrdp_client_info *client_info)
          {
              client_info->enable_token_login = g_text2bool(value);
          }
@@ -239,13 +246,16 @@ diff -ruN a/libxrdp/xrdp_rdp.c b/libxrdp/xrdp_rdp.c
          else if (g_strcasecmp(item, "use_fastpath") == 0)
          {
              if (g_strcasecmp(value, "output") == 0)
-diff -ruN a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
---- a/libxrdp/xrdp_sec.c	2026-10-14 11:22:10.159079065 +0100
-+++ b/libxrdp/xrdp_sec.c	2026-10-14 17:59:05.416554674 +0100
-@@ -1568,6 +1568,108 @@
+diff --git a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
+index e341e56..130bfa0 100644
+--- a/libxrdp/xrdp_sec.c
++++ b/libxrdp/xrdp_sec.c
+@@ -1602,6 +1602,108 @@ xrdp_sec_recv_fastpath(struct xrdp_sec *self, struct stream *s)
+ 
+     return 0;
  }
- /*****************************************************************************/
- /* returns error */
++/*****************************************************************************/
++/* returns error */
 +/* RDPServer: a client's Auto-Detect Response PDU ([MS-RDPBCGR] 2.2.14.2):
 +   an RTT Measure Response (2.2.14.2.1) is counted; others are ignored. */
 +static void
@@ -346,12 +356,10 @@ diff -ruN a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
 +    return rv;
 +}
 +
-+/*****************************************************************************/
-+/* returns error */
+ /*****************************************************************************/
+ /* returns error */
  int
- xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
- {
-@@ -1575,12 +1677,16 @@
+@@ -1611,12 +1713,16 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
      int len;
      int ver;
      int pad;
@@ -368,7 +376,7 @@ diff -ruN a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
  
      /* TODO: check if moving this check until after the is_security_header_present
      causes any issues.
-@@ -1592,7 +1698,7 @@
+@@ -1628,7 +1734,7 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
          return 1;
      }
  
@@ -377,7 +385,7 @@ diff -ruN a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
      {
          /* noisy log statement with no real info since this is an
             expected state for TLS connections
-@@ -1677,6 +1783,16 @@
+@@ -1737,6 +1843,16 @@ xrdp_sec_recv(struct xrdp_sec *self, struct stream *s, int *chan)
          }
      }
  
@@ -394,16 +402,16 @@ diff -ruN a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
      if (flags & SEC_EXCHANGE_PKT) /* 0x01 TS_SECURITY_PACKET */
      {
          if (!s_check_rem_and_log(s, 4, "Parsing [MS-RDPBCGR] TS_SECURITY_PACKET"))
-@@ -2625,8 +2741,10 @@
-                     return 1;
-                 }
-                 break;
--            /* CS_MCS_MSGCHANNEL 0xC006
--               CS_MULTITRANSPORT 0xC00A
-+            case SEC_TAG_CLI_MSGCHANNEL: /* CS_MCS_MSGCHANNEL 0xC006 */
-+                client_info->msgchannel_wanted = 1;
-+                break;
-+            /* CS_MULTITRANSPORT 0xC00A
-                SC_CORE           0x0C01
-                SC_SECURITY       0x0C02
-                SC_NET            0x0C03
+@@ -2684,8 +2800,10 @@ xrdp_sec_process_mcs_data_block(struct xrdp_sec *self, struct stream *s,
+                 return 1;
+             }
+             break;
+-        /* CS_MCS_MSGCHANNEL 0xC006
+-           CS_MULTITRANSPORT 0xC00A
++        case SEC_TAG_CLI_MSGCHANNEL: /* CS_MCS_MSGCHANNEL 0xC006 */
++            self->rdp_layer->client_info.msgchannel_wanted = 1;
++            break;
++        /* CS_MULTITRANSPORT 0xC00A
+            SC_CORE           0x0C01
+            SC_SECURITY       0x0C02
+            SC_NET            0x0C03

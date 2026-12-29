@@ -264,6 +264,8 @@ rdps_cmd_disconnect (void)
 }
 
 #ifndef RDPS_MODULE
+void host_clip_tick (void);   /* plat_host.c */
+
 /* The command-line version (Linux; RISC OS -cli): the same thread,
    driven every centisecond (step_gap_cs: longer, for tests), as the
    module's callback drives it. */
@@ -308,6 +310,7 @@ server_run (const server_options *o)
           fflush (stdout);
           _exit (0);
         }
+      host_clip_tick ();
       if (rdps_thread_due (now))
         rdps_thread_run ();
       usleep (gap * 10000);

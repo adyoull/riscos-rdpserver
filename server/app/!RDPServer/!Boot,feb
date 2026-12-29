@@ -1,3 +1,5 @@
 | !Boot for !RDPServer
+|
+| Copyright (c) 2026 Andrew Youll. MIT licence (see Licences).
 If "<RDPServer$Dir>"="" Then Set RDPServer$Dir <Obey$Dir>
 IconSprites <Obey$Dir>.!Sprites

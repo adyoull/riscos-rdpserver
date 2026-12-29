@@ -82,6 +82,79 @@ static int sound_arg = -1;
 static int m_set_sound (int on, int b, int c) { (void) b; (void) c; sound_arg = on; return 0; }
 static int verbose_arg = -1;
 static int m_set_verbose (int on, int b, int c) { (void) b; (void) c; verbose_arg = on; return 0; }
+/* RDPS_MOD_WORKERS, and MWC's thread SWIs: the threads the front end makes */
+static int offer_workers;               /* what QUERY offers */
+static int worker_ops[4], started_n = -1;
+static unsigned made_entry[4], made_arg[4], made_sp[4];
+static int nmade, nfreed, nkilled, info_state = 3;
+static int m_workers (int op, int n, int infop)
+{
+  worker_ops[op]++;
+  if (op == RDPS_WORKERS_QUERY)
+    {
+      rdps_mod_workers *w = (rdps_mod_workers *) (intptr_t) infop;
+      int i;
+      memset (w, 0, sizeof *w);
+      w->count = offer_workers;
+      w->entry = 0x3800100;
+      for (i = 0; i < offer_workers; i++)
+        w->arg[i] = 0x2000100 + 16 * i;
+      w->swi_base = 0x5B140;
+    }
+  else if (op == RDPS_WORKERS_STARTED)
+    started_n = n;
+  return 0;
+}
+static const _kernel_oserror *
+mwc_create (int swi, int r[10])
+{
+  (void) swi;
+  made_entry[nmade] = (unsigned) r[0];
+  made_arg[nmade] = (unsigned) r[1];
+  made_sp[nmade] = (unsigned) r[2];
+  nmade++;
+  r[0] = 0x100 + nmade;
+  return NULL;
+}
+static const _kernel_oserror *
+mwc_info (int swi, int r[10])
+{
+  (void) swi;
+  r[0] = info_state;
+  return NULL;
+}
+static const _kernel_oserror *
+mwc_free (int swi, int r[10])
+{
+  (void) swi; (void) r;
+  nfreed++;
+  return NULL;
+}
+static const _kernel_oserror *
+mwc_kill (int swi, int r[10])
+{
+  (void) swi; (void) r;
+  nkilled++;
+  return NULL;
+}
+static unsigned fake_cs;
+static const _kernel_oserror *
+monotonic (int swi, int r[10])
+{
+  (void) swi;
+  r[0] = (int) (fake_cs += 7);
+  return NULL;
+}
+
+static int clip_ops[4];
+static int m_clip (int op, int a, int b)
+{
+  (void) a; (void) b;
+  if (op >= 0 && op < 4)
+    clip_ops[op]++;
+  return 0;
+}
+
 static int m_messages (int seqp, int buf, int size)
 {
   unsigned *seq = (unsigned *) (intptr_t) seqp;
@@ -97,7 +170,7 @@ static int m_messages (int seqp, int buf, int size)
 typedef int entry_fn (int, int, int);
 static entry_fn *const fns[RDPS_MOD_ENTRIES] = {
   m_attach, m_detach, m_set_file, m_start, m_stop, m_disconnect, m_reload, m_status, m_messages, m_set_mute, m_set_tls,
-  m_set_sound, m_set_verbose };
+  m_set_sound, m_set_verbose, m_workers, m_clip };
 
 /* modcall.s, here in C */
 int
@@ -183,6 +256,11 @@ main (void)
   fake_reset ();
   fake_swi (OS_Module, "OS_Module", os_module);
   fake_swi (Wimp_ReadSysInfo, "Wimp_ReadSysInfo", readsysinfo);
+  fake_swi (0x5B141, "MWC_ThreadCreate", mwc_create);
+  fake_swi (0x5B146, "MWC_ThreadInfo", mwc_info);
+  fake_swi (0x5B147, "MWC_ThreadFree", mwc_free);
+  fake_swi (0x5B148, "MWC_Kill", mwc_kill);
+  fake_swi (OS_ReadMonotonicTime, "OS_ReadMonotonicTime", monotonic);
   snprintf (dir, sizeof dir, "/tmp/rdps-modclient-%d", (int) getpid ());
   mkdir (dir, 0700);
   snprintf (ini, sizeof ini, "%s/xrdp.ini", dir);
@@ -216,6 +294,7 @@ main (void)
   /* No module */
   loaded = 0;
   CHECK (server_start (&o) == 1, "no module: server_start fails");
+  CHECK (server_start_hopeless (), "and the front end is told to give up");
   CHECK (server_start_error () && strstr (server_start_error (), "isn't loaded"),
          "and says the module isn't loaded");
   CHECK (said_has ("isn't loaded"), "in the messages too");
@@ -227,7 +306,7 @@ main (void)
   loaded = 1;
   module.table.version = 1;
   module.table.entries = 9;
-  CHECK (server_start (&o) == 1 && strstr (server_start_error (), "has interface 1,9; this !RDPServer needs 7,13"),
+  CHECK (server_start (&o) == 1 && strstr (server_start_error (), "has interface 1,9; this !RDPServer needs 9,15"),
          "an older module (test10's): both versions said");
   module.table.entries = RDPS_MOD_ENTRIES;
   module.table.version = 99;
@@ -241,9 +320,17 @@ main (void)
          "the module in use by another front end");
   attach_answer = 0;
 
-  /* Normal start */
+  /* Normal start (the module offers two threads on MWC's cores) */
   nfiles = 0;
+  offer_workers = 2;
   CHECK (server_start (&o) == 0, "started");
+  CHECK (worker_ops[RDPS_WORKERS_QUERY] == 1 && nmade == 2 && started_n == 2,
+         "the two threads the module asked for were made, and it was told");
+  CHECK (made_entry[0] == 0x3800100 && made_entry[1] == 0x3800100
+         && made_arg[0] == 0x2000100 && made_arg[1] == 0x2000110,
+         "each at the module's entry, with its own argument");
+  CHECK (made_sp[0] && made_sp[1] && made_sp[0] != made_sp[1] && !(made_sp[0] & 7)
+         && !(made_sp[1] & 7), "each with a stack of its own, 8-byte aligned");
   CHECK (server_start_error () == NULL, "no error");
   CHECK (attached_task == 0x4C0, "attached with our task handle");
   CHECK (last_ws == &ws_word, "every call has R12 = the module's workspace");
@@ -325,26 +412,37 @@ main (void)
   CHECK (server_start (&o) == 1, "the module's own failure");
   CHECK (said_has ("can't listen on port 80"), "its reason reaches the hook");
   CHECK (calls[RDPS_MOD_ATTACH] == 2, "attached once (and once refused), not again");
+  CHECK (worker_ops[RDPS_WORKERS_QUERY] == 1 && nmade == 2,
+         "and the threads were made once, not at each start");
   start_answer = 0;
 
   /* Quitting */
   {
     int stops = calls[RDPS_MOD_STOP];
+    info_state = 1;             /* neither ends within 50 cs: both killed */
     server_shutdown ();
     CHECK (calls[RDPS_MOD_STOP] == stops + 1 && calls[RDPS_MOD_DETACH] == 1 && detach_arg == 0,
            "quit: stop and detach (not keeping it running)");
+    CHECK (worker_ops[RDPS_WORKERS_STOP] == 1 && worker_ops[RDPS_WORKERS_GONE] == 1
+           && nfreed == 2 && nkilled == 2,
+           "and the threads: told to stop, killed when they didn't end, freed, then GONE");
   }
   CHECK (killed == 1 && strcmp (killed_name, "RDPServer") == 0, "and the module is removed");
   CHECK (server_step (0) == 25, "nothing more to do after that");
 
   /* The desktop shutting down (0.2-test23): detach, keeping it running */
+  info_state = 3;
+  offer_workers = 0;
   CHECK (server_start (&o) == 0, "started again");
+  CHECK (worker_ops[RDPS_WORKERS_QUERY] == 2 && nmade == 2 && started_n == 2,
+         "no threads offered (no MWC): none made, STARTED not called");
   {
     int stops = calls[RDPS_MOD_STOP], kills = killed, detaches = calls[RDPS_MOD_DETACH];
     server_leave_running ();
     CHECK (calls[RDPS_MOD_DETACH] == detaches + 1 && detach_arg == 1
            && calls[RDPS_MOD_STOP] == stops && killed == kills,
            "a shutdown: detach with keep, no stop, the module left loaded");
+    CHECK (worker_ops[RDPS_WORKERS_STOP] == 1, "with no threads, none to stop");
   }
   CHECK (server_step (0) == 25, "and nothing more to do");
 

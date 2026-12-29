@@ -9,7 +9,7 @@ this repository):
 
 | Project | Version | Licence | What's used |
 |---|---|---|---|
-| [xrdp](https://github.com/neutrinolabs/xrdp) | v0.10.6.1 (80c52879) | Apache-2.0 | `libxrdp/` (not `xrdp_surface.c`) and 11 files from `common/`, with the changes in `server/patches/xrdp/` |
+| [xrdp](https://github.com/neutrinolabs/xrdp) | v0.10.8 (d7ddee48) | Apache-2.0 | `libxrdp/` (not `xrdp_surface.c`) and 13 files from `common/`, with the changes in `server/patches/xrdp/` |
 | [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) | v3.6.7 (068ff080) | Apache-2.0 (or GPL-2.0-or-later) | the crypto library, the TLS 1.2 server and X.509 (since 0.3), configured by `server/config/rdps_mbedtls_config.h` |
 
 `server/src/os_calls.c` and `server/src/ssl_calls.c` are new

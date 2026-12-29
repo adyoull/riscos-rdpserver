@@ -42,6 +42,7 @@ static unsigned seq;
 static const server_options *opts;
 static FILE *xrdp_log;
 static char start_error[240];
+static int hopeless;            /* no module this front end can use: it quits */
 
 static int
 call (int entry, int a, int b, int c)
@@ -71,6 +72,7 @@ find (void)
     {
       snprintf (start_error, sizeof start_error,
                 "The RDPServer module isn't loaded (!RDPServer's !Run loads it).");
+      hopeless = 1;
       return -1;
     }
   t = (const rdps_mod_table *) (base + RDPS_MOD_TABLE);
@@ -79,11 +81,13 @@ find (void)
     {
       snprintf (start_error, sizeof start_error,
                 "The RDPServer module loaded is a different version (it has "
-                "interface %u,%u; this !RDPServer needs %s): quit, *RMKill "
-                "RDPServer, and run !RDPServer again.",
+                "interface %u,%u; this !RDPServer needs %s) and couldn't be "
+                "replaced: quit any other !RDPServer (or *RMKill RDPServer), "
+                "then run this one again.",
                 t->magic == RDPS_MOD_MAGIC ? t->version : 0u,
                 t->magic == RDPS_MOD_MAGIC ? t->entries : 0u,
                 rdps_mod_interface_tag + 17);
+      hopeless = 1;
       return -1;
     }
   mod_base = base;
@@ -148,15 +152,97 @@ server_set_message_hook (void (*h) (const char *line))
   hook = h;
 }
 
+int
+server_start_hopeless (void)
+{
+  return hopeless;
+}
+
 const char *
 server_start_error (void)
 {
   return start_error[0] ? start_error : NULL;
 }
 
+/* --- the threads on MWC's worker cores (tiles.h; modapi.h's
+   RDPS_MOD_WORKERS): the module's code compresses tiles on them, but
+   every MWC thread belongs to a task, so this one makes and ends them. */
+
+#define WORKER_STACK (32 * 1024)    /* (the compressors need about 9 KB) */
+static unsigned worker_stacks[RDPS_WORKERS_MAX][WORKER_STACK / 4]
+  __attribute__ ((aligned (16)));
+static unsigned worker_handle[RDPS_WORKERS_MAX];
+static int workers;
+static unsigned mwc_swi;
+
+static void
+workers_start (void)
+{
+  rdps_mod_workers info;
+  int i;
+  memset (&info, 0, sizeof info);
+  if (workers || call (RDPS_MOD_WORKERS, RDPS_WORKERS_QUERY, 0, (int) &info) != 0
+      || info.count <= 0)
+    return;
+  if (info.count > RDPS_WORKERS_MAX)
+    info.count = RDPS_WORKERS_MAX;
+  mwc_swi = info.swi_base;
+  /* (touched now: a thread's stack must be mapped before it starts) */
+  memset (worker_stacks, 0, sizeof worker_stacks);
+  for (i = 0; i < info.count; i++)
+    {
+      unsigned h = 0;
+      if (_swix ((int) (mwc_swi + 1), _INR (0, 4) | _OUT (0), info.entry, info.arg[i],
+                 &worker_stacks[i][WORKER_STACK / 4], 0, 0, &h) || !h)
+        break;                          /* MWC_ThreadCreate */
+      worker_handle[workers++] = h;
+    }
+  call (RDPS_MOD_WORKERS, RDPS_WORKERS_STARTED, workers, 0);
+}
+
+static void
+workers_stop (void)
+{
+  int i, all_gone = 1;
+  if (!workers || !table)
+    return;
+  call (RDPS_MOD_WORKERS, RDPS_WORKERS_STOP, 0, 0);
+  for (i = 0; i < workers; i++)
+    {
+      unsigned state = 0, t0 = 0, t;
+      _swix (OS_ReadMonotonicTime, _OUT (0), &t0);
+      for (;;)
+        {
+          /* MWC_ThreadInfo: ended in states 3, 4 and 5 only */
+          if (_swix ((int) (mwc_swi + 6), _IN (0) | _OUT (0), worker_handle[i], &state))
+            {
+              all_gone = 0;           /* (can't tell) */
+              break;
+            }
+          if (state == 3 || state == 4 || state == 5)
+            break;
+          _swix (OS_ReadMonotonicTime, _OUT (0), &t);
+          if ((int) (t - t0) > 50)
+            {
+              /* MWC_Kill: returns once it's off every core */
+              if (_swix ((int) (mwc_swi + 8), _IN (0), worker_handle[i]))
+                all_gone = 0;
+              break;
+            }
+        }
+      _swix ((int) (mwc_swi + 7), _IN (0), worker_handle[i]);         /* MWC_ThreadFree */
+    }
+  workers = 0;
+  /* (if one may still be running, the module keeps what it might use:
+     it's freed when this task has gone) */
+  if (all_gone)
+    call (RDPS_MOD_WORKERS, RDPS_WORKERS_GONE, 0, 0);
+}
+
 static void
 detach_at_exit (void)
 {
+  workers_stop ();
   if (attached && table)
     call (RDPS_MOD_DETACH, 0, 0, 0);
   attached = 0;
@@ -182,11 +268,13 @@ server_start (const server_options *o)
         {
           snprintf (start_error, sizeof start_error,
                     "Another !RDPServer is using the RDPServer module.");
+          hopeless = 1;
           say (start_error);
           return 1;
         }
       attached = 1;
       atexit (detach_at_exit);
+      workers_start ();
     }
   opts = o;
   if (o->log_file && !xrdp_log)
@@ -326,6 +414,33 @@ server_set_verbose (int on)
     call (RDPS_MOD_SET_VERBOSE, on, 0, 0);
 }
 
+/* The clipboard: in the module (RDPS_MOD_CLIP). */
+int
+server_clip_poll (void)
+{
+  return table && attached ? call (RDPS_MOD_CLIP, RDPS_CLIP_POLL, 0, 0) : 0;
+}
+
+int
+server_clip_get (char *buf, int size)
+{
+  return table && attached ? call (RDPS_MOD_CLIP, RDPS_CLIP_GET, (int) buf, size) : 0;
+}
+
+void
+server_clip_offer (int elsewhere)
+{
+  if (table && attached)
+    call (RDPS_MOD_CLIP, RDPS_CLIP_OFFER, elsewhere, 0);
+}
+
+void
+server_clip_put (const char *text, int len)
+{
+  if (table && attached)
+    call (RDPS_MOD_CLIP, RDPS_CLIP_PUT, (int) text, len);
+}
+
 void
 server_set_require_tls (int on)
 {
@@ -353,6 +468,7 @@ server_leave_running (void)
     return;
   if (attached)
     {
+      workers_stop ();
       call (RDPS_MOD_DETACH, 1, 0, 0);
       server_step (0);              /* its last messages, to the Log */
       attached = 0;
@@ -372,6 +488,7 @@ server_shutdown (void)
     return;
   if (attached)
     {
+      workers_stop ();
       call (RDPS_MOD_STOP, 0, 0, 0);
       server_step (0);
       call (RDPS_MOD_DETACH, 0, 0, 0);

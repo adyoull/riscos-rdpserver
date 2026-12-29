@@ -117,11 +117,36 @@ void plat_sound_stop (void);
    keeps a block back (plat_memory_reserve), given up when a claim fails so
    that libxrdp, which doesn't check, still gets its small claims;
    plat_memory_short then says so once (and clears). plat_memory_info: the
-   heap's size now and most, and whether RISC OS refused to make it
-   bigger. Linux: none of it. */
+   heap's size now and most, the big blocks' (the copy of the screen, the
+   login page: areas of their own), and whether RISC OS refused memory.
+   Linux: none of it. */
 int plat_memory_reserve (unsigned bytes);
 int plat_memory_short (void);
-void plat_memory_info (unsigned *used_kb, unsigned *max_kb, int *refused);
+void plat_memory_info (unsigned *heap_kb, unsigned *max_kb, unsigned *big_kb, int *refused);
+/* Gives free memory back to RISC OS (the module's heap shrinks to what's
+   in it, as far as it can). Cheap when there's nothing to give. */
+void plat_memory_trim (void);
+
+/* RISC OS's pointer: the shape chosen (OS_Byte 106; 0 hidden) and its
+   picture as defined (OS_Word 21,0): 2 bits a pixel there, here a byte a
+   pixel, 0 transparent, 1-3 the pointer's colours (rgb[1..3], &BBGGRR);
+   top row first. plat_pointer_read fills it in if it has changed since
+   *seq (then 1, *seq updated), 0 if not, -1 if RISC OS's pointer isn't
+   known (Linux; a shape never seen: the server sends its arrow). */
+#define PLAT_PTR_MAX 64
+typedef struct
+{
+  int shape;
+  int w, h, hot_x, hot_y;
+  unsigned rgb[4];
+  unsigned char pix[PLAT_PTR_MAX * PLAT_PTR_MAX];
+} plat_pointer;
+int plat_pointer_read (plat_pointer *p, unsigned *seq);
+
+/* Threads to compress tiles on (tiles.h). Linux (tests): starts
+   RDPS_WORKERS pthreads, once. RISC OS: nothing (the front end starts
+   them on MWC's worker cores). */
+void plat_workers_start (void);
 
 /* NEON (the module on RISC OS 5, src/mod/vfpctx.c). The NEON registers
    belong to whichever program has a VFP context active, so the module

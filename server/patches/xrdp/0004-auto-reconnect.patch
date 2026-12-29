@@ -1,7 +1,8 @@
-diff -ruN a/common/xrdp_client_info.h b/common/xrdp_client_info.h
---- a/common/xrdp_client_info.h	2026-10-13 16:33:03.297210411 +0100
-+++ b/common/xrdp_client_info.h	2026-10-14 11:04:52.812366844 +0100
-@@ -254,6 +254,15 @@
+diff --git a/common/xrdp_client_info.h b/common/xrdp_client_info.h
+index eb61742..b25eb10 100644
+--- a/common/xrdp_client_info.h
++++ b/common/xrdp_client_info.h
+@@ -254,6 +254,15 @@ struct xrdp_client_info
      enum client_resize_mode client_resize_mode;
  
      int vmconnect; /* Used when used from inside Hyper-V */
@@ -17,10 +18,11 @@ diff -ruN a/common/xrdp_client_info.h b/common/xrdp_client_info.h
  };
  
  enum xrdp_encoder_flags
-diff -ruN a/libxrdp/xrdp_caps.c b/libxrdp/xrdp_caps.c
---- a/libxrdp/xrdp_caps.c	2026-10-13 16:33:03.274096632 +0100
-+++ b/libxrdp/xrdp_caps.c	2026-10-14 11:04:52.813247560 +0100
-@@ -1172,11 +1172,12 @@
+diff --git a/libxrdp/xrdp_caps.c b/libxrdp/xrdp_caps.c
+index 1b7563f..b84868a 100644
+--- a/libxrdp/xrdp_caps.c
++++ b/libxrdp/xrdp_caps.c
+@@ -1185,11 +1185,12 @@ xrdp_caps_send_demand_active(struct xrdp_rdp *self)
      out_uint16_le(s, 0); /* Compression types */
      if (self->client_info.use_fast_path & 1)
      {
@@ -35,10 +37,11 @@ diff -ruN a/libxrdp/xrdp_caps.c b/libxrdp/xrdp_caps.c
      }
      out_uint16_le(s, 0); /* Update capability */
      out_uint16_le(s, 0); /* Remote unshare capability */
-diff -ruN a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
---- a/libxrdp/xrdp_sec.c	2026-10-13 16:33:03.304350312 +0100
-+++ b/libxrdp/xrdp_sec.c	2026-10-14 11:04:52.814451597 +0100
-@@ -997,6 +997,31 @@
+diff --git a/libxrdp/xrdp_sec.c b/libxrdp/xrdp_sec.c
+index 06c8421..e341e56 100644
+--- a/libxrdp/xrdp_sec.c
++++ b/libxrdp/xrdp_sec.c
+@@ -1031,6 +1031,31 @@ xrdp_sec_process_logon_info(struct xrdp_sec *self, struct stream *s)
          /* TS_EXTENDED_INFO_PACKET optional fields */
          in_uint32_le(s, self->rdp_layer->client_info.rdp5_performanceflags);
  

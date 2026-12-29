@@ -9,6 +9,8 @@
 #
 #   tests/e2e.sh            (from the server folder, after make host)
 # Needs: Xvfb, rdesktop, xfreerdp3, ImageMagick, xdotool.
+#
+# Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE).
 set -u
 cd "$(dirname "$0")/.."
 # The clients connect to this computer: never through a web proxy (FreeRDP
@@ -32,7 +34,9 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 export RDPS_RESOURCES="$PWD/app/!RDPServer" RDPS_CHOICES="$OUT" \
        RDPS_HOST_INPUT_LOG="$OUT/input.log" RDPS_HOST_STILL=1 DISPLAY=$DISP \
        RDPS_HOST_STUCK_SHIFT=1 \
-       RDPS_HOST_MODE_FILE="$OUT/mode"   # a pretend mode change: see the end
+       RDPS_HOST_MODE_FILE="$OUT/mode" \
+       RDPS_CLIPBOARD="$OUT/clip"   # a pretend RISC OS clipboard (plat_host.c)
+mkdir -p "$OUT/clip"
 fails=0
 ok () { echo "ok   $1"; }
 bad () { echo "FAIL $1"; fails=$((fails + 1)); }
@@ -77,6 +81,59 @@ check_picture () {
   done
 }
 
+# The clipboard (0.3-test8), both ways. Copied on the client: to RISC
+# OS's (from-client.txt), CR LF to LF, UTF-8 here (RISC OS: its
+# alphabet). Copied on RISC OS (a program claims the clipboard:
+# to-client.txt): offered to the client, and pasted there. (rdesktop:
+# short format names; FreeRDP: long ones.)
+clip_test () {
+  local name=$1
+  rm -f "$OUT/clip/from-client.txt" "$OUT/clip/to-client.txt"
+  if [ "$name" = freerdp-32 ]; then
+    # Far too much first (2.4 MB as UTF-16): refused, and later copies
+    # must still get through (0.3-test9 stopped asking after one).
+    local before; before=$(grep -c "too much" "$OUT/server.log")
+    head -c 1200000 /dev/zero | tr '\0' 'x' | xclip -selection clipboard -i
+    for i in $(seq 1 15); do
+      [ "$(grep -c "too much" "$OUT/server.log")" -gt "$before" ] && break; sleep 1
+    done
+    [ "$(grep -c "too much" "$OUT/server.log")" -gt "$before" ] \
+      && ok "$name: clipboard: 1.2 million characters copied on the client: refused" \
+      || bad "$name: clipboard: the oversized copy wasn't refused"
+    [ -s "$OUT/clip/from-client.txt" ] && bad "$name: clipboard: the oversized copy reached RISC OS"
+  fi
+  sleep 1
+  printf 'Copied on the client (%s)\nline 2: \xc2\xa3 \xe2\x82\xac \xe2\x80\x99' "$name" \
+    | xclip -selection clipboard -i
+  # (rdesktop may not announce it: it's asked again every few seconds)
+  for i in $(seq 1 15); do [ -s "$OUT/clip/from-client.txt" ] && break; sleep 1; done
+  printf 'Copied on the client (%s)\nline 2: \xc2\xa3 \xe2\x82\xac \xe2\x80\x99' "$name" >"$OUT/clip-want1.txt"
+  cmp -s "$OUT/clip/from-client.txt" "$OUT/clip-want1.txt" \
+    && ok "$name: clipboard: text copied on the client reached RISC OS's" \
+    || bad "$name: clipboard: from the client: $(od -c "$OUT/clip/from-client.txt" 2>&1 | head -3)"
+  printf 'Copied on RISC OS (%s)\nline 2: \xc3\xbc' "$name" >"$OUT/clip/to-client.txt"
+  sleep 2
+  timeout 10 xclip -selection clipboard -o 2>/dev/null | tr -d '\r' >"$OUT/clip-got2.txt"
+  printf 'Copied on RISC OS (%s)\nline 2: \xc3\xbc' "$name" >"$OUT/clip-want2.txt"
+  cmp -s "$OUT/clip-got2.txt" "$OUT/clip-want2.txt" \
+    && ok "$name: clipboard: text copied on RISC OS pasted on the client" \
+    || bad "$name: clipboard: to the client: $(od -c "$OUT/clip-got2.txt" 2>&1 | head -3)"
+  if [ "$name" = freerdp-32 ]; then
+    # A RISC OS program that takes the clipboard back every time the
+    # client is told (a clipboard holder; RDPClient on the same computer
+    # did, 0.3-test10 on the ARMx6): 200 copies in 10 s mustn't mean 200
+    # offers.
+    local before; before=$(grep -c "a RISC OS program copied" "$OUT/server.log")
+    for i in $(seq 1 200); do echo "copy $i" >"$OUT/clip/to-client.txt"; sleep 0.05; done
+    sleep 1
+    local n=$(( $(grep -c "a RISC OS program copied" "$OUT/server.log") - before ))
+    [ "$n" -ge 1 ] && [ "$n" -le 15 ] \
+      && ok "$name: clipboard: 200 copies on RISC OS in 10 s: $n offers to the client" \
+      || bad "$name: clipboard: 200 copies on RISC OS in 10 s: $n offers to the client"
+  fi
+  pkill -x xclip 2>/dev/null
+}
+
 run_client () {  # name command...
   local name=$1; shift
   local before; before=$(grep -c "client up" "$OUT/server.log")
@@ -105,6 +162,7 @@ run_client () {  # name command...
     # Held down when the client goes: the server must let go.
     xdotool keydown Shift_L >/dev/null 2>&1; sleep 1
   fi
+  case $name in rdesktop-32|freerdp-32) command -v xclip >/dev/null && clip_test "$name" ;; esac
   if [ "$name" = freerdp-16 ]; then
     # Typed in FreeRDP's Unicode keyboard mode: characters, not keys
     # (0.2-test23; dropped before).
@@ -128,7 +186,7 @@ run_client rdesktop-32 $RDESKTOP -u test -p x -a 32 -N localhost:$PORT
 run_client freerdp-8   xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:8
 run_client freerdp-15  xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:15
 run_client freerdp-16  xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:16 /kbd:unicode:on
-run_client freerdp-32  xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:32
+run_client freerdp-32  xfreerdp3 /v:localhost:$PORT /u:test /p:x /sec:rdp /cert:ignore /bpp:32 +clipboard
 # FreeRDP left to choose (it offers TLS and NLA): the server picks TLS
 run_client freerdp-tls xfreerdp3 /v:localhost:$PORT /u:test /p:x /cert:ignore /bpp:32
 
@@ -155,11 +213,19 @@ grep -q "^wheel -1 0$" "$OUT/input.log" && [ "$(grep -c "^wheel 1 0$" "$OUT/inpu
 grep -q "^clients 1$" "$OUT/input.log" && ok "RDPServer\$Clients set while connected" || bad "RDPServer\$Clients not set"
 grep -q "^key 3C down$" "$OUT/input.log" && grep -q "^key 3C up$" "$OUT/input.log" \
   && ok "A key: low-level &3C down and up" || bad "A key not seen"
+# (FreeRDP 3.33 sends ASCII as keys even in its Unicode keyboard mode:
+# then H and Shift-1 must arrive as keys, and the Unicode path is left to
+# test_units.c and test_fake.c)
+if ! grep -q "^char " "$OUT/input-unicode.log" && grep -q "^key 41 down$" "$OUT/input-unicode.log" \
+   && grep -q "^key 11 down$" "$OUT/input-unicode.log"; then
+  echo "skip characters sent as themselves (this FreeRDP sent 'h!' as keys, which arrived)"
+else
 grep -q "^char 68$" "$OUT/input-unicode.log" && grep -q "^char 21$" "$OUT/input-unicode.log" \
   && awk '/^char 68$/ && !h {h=NR} /^char 21$/ && !b {b=NR} END {exit !(h && b && h < b)}' "$OUT/input-unicode.log" \
   && ok "characters sent as themselves (Unicode) are typed, in order" || bad "Unicode typing: $(grep '^char' "$OUT/input-unicode.log" | tr '\n' ' ')"
 grep -q "the client sends characters as themselves (Unicode)" "$OUT/server.log" && ! grep -q "char.*68\|U+0068" "$OUT/server.log" \
   && ok "and the log says so, not which" || bad "Unicode log: $(grep -i unicode "$OUT/server.log" | head -2 | tr '\n' ' ')"
+fi
 grep -q "KeyV down (a key)" "$OUT/server.log" && ! grep -q "&3C\|scancode &1E" "$OUT/server.log" \
   && ok "-v logs that a key was pressed, not which" || bad "the log names ordinary keys"
 grep -q "^key 4C down$" "$OUT/input.log" && [ "$(grep "^key 4C" "$OUT/input.log" | tail -1)" = "key 4C up" ] \

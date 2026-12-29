@@ -5,6 +5,8 @@
 #   make clean
 #
 # Needs riscos-crossdev (RCD_DIR, a tagged release).
+#
+# Copyright (c) 2026 Andrew Youll. MIT licence (see LICENSE).
 RCD_DIR ?= ../../riscos-crossdev
 include $(RCD_DIR)/riscos.mk
 .DEFAULT_GOAL := all

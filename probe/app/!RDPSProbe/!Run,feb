@@ -1,6 +1,8 @@
 | !Run for !RDPSProbe
 | RDPSProbe is a UnixLib program converted to Absolute (AIF): it needs
 | SharedUnixLibrary and ARMEABISupport (both from PackMan).
+|
+| Copyright (c) 2026 Andrew Youll. MIT licence (see !Help).
 Set RDPSProbe$Dir <Obey$Dir>
 RMEnsure SharedUnixLibrary 1.16 IfThere System:Modules.SharedULib Then RMLoad System:Modules.SharedULib
 RMEnsure SharedUnixLibrary 1.16 Error RDPSProbe needs SharedUnixLibrary 1.16 or later. Install it with PackMan.

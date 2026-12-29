@@ -33,6 +33,7 @@
 #include "capture.h"
 #include "keymap.h"
 #include "sound.h"
+#include "clip.h"
 #include "input.h"
 #include "auth.h"
 #include "server.h"
@@ -63,6 +64,13 @@ typedef struct
   unsigned resize_deadline;        /* cs; the client must be back by then */
   int palette_due;                 /* 8 bpp client reactivated: palette again */
   int pointer_due;                 /* the pointer shape to send (pointer.h) */
+  plat_pointer ptr;                /* RISC OS's, as last read */
+  plat_pointer ptr_sent;           /* RISC OS's, as last sent (ptr_sent_riscos) */
+  int ptr_sent_riscos;             /* 1: the client has RISC OS's ptr_sent; 0: the arrow */
+  unsigned ptr_seq;                /* (plat_pointer_read's) */
+  int ptr_known;                   /* ptr holds RISC OS's pointer */
+  int ptr_changed;                 /* it changed: to send */
+  unsigned ptr_sent_at;
   /* the login screen (login.h), while the client hasn't logged in */
   login_ui login;
   int in_login, login_due, login_tries;
@@ -90,10 +98,12 @@ typedef struct
   char client_desc[64];            /* "192.168.0.58:58303" */
   char client_user[64];
   rdps_sound snd;                  /* sound to the client (sound.c) */
+  rdps_clip clip;                  /* the clipboard, shared (clip.c) */
   int mute_local;                  /* from the options; Choices can change it */
   int require_tls;                 /* likewise */
   int send_sound;                  /* likewise: off unless chosen */
   int mem_refusing;                /* no connections taken: memory short */
+  unsigned next_trim;              /* when free memory is given back next (cs) */
   int sound_full;                  /* RDPServer$SoundRate 0: sound at the
                                       sound system's rate */
   int verbose;                     /* the detailed log: from the options, then
@@ -101,7 +111,8 @@ typedef struct
   int sound_stop_due;              /* Choices turned it off: stop it in step */
   int sound_closed;                /* stopped by Choices: not again this session */
   int fills_var, bulk_var;         /* RDPServer$Fills, $BulkCompress (-1: unset) */
-  int fills_ok;                    /* this client takes OpaqueRect orders */
+  int fills_ok;
+  int cores_said;                  /* cores_speed_say has run (once a server run) */                    /* this client takes OpaqueRect orders */
   int unicode_said, unicode_bad_said; /* logged this session */
   int alphabet;                    /* RISC OS's, read when a client comes */
   int restart_due, restarting;     /* RISC OS about to reset
@@ -196,6 +207,7 @@ void waiting_step (server *s, unsigned now);   /* srv_keepalive.c */
 void neon_say (void);   /* srv_measure.c */
 void screen_copy_choose (server *s);   /* srv_measure.c */
 void encode_speed_say (void);   /* srv_measure.c */
+void cores_speed_say (server *s);   /* srv_measure.c */
 void restart_deliver (server *s);   /* srv_restart.c */
 void restart_notice (server *s);   /* srv_restart.c */
 void palette_refresh (server *s, int redirected);   /* srv_session.c */

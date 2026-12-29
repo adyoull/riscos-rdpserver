@@ -17,7 +17,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from modemu import RiscOS, RMA, USER, Fatal  # noqa: E402
+from modemu import DA, DA_MAX, RiscOS, RMA, USER, Fatal  # noqa: E402
 
 ATTACH, DETACH, SET_FILE, START, STOP, DISCONNECT, RELOAD, STATUS, MESSAGES = range(9)
 checks = fails = 0
@@ -101,6 +101,7 @@ err = m.init()
 check(err is None, "initialised (%s)" % err)
 check(m.r32(m.pw) != 0, "the private word holds the workspace")
 check(len(m.vectors.get(6, [])) == 1, "ByteV claimed")
+check(len(m.vectors.get(7, [])) == 1, "WordV claimed (RISC OS's pointer shapes)")
 tick = [t for t in m.tickers if t[2] == 2]
 check(len(tick) == 1, "a ticker every 2 cs")
 check(m.da_live, "a dynamic area for the heap")
@@ -250,6 +251,33 @@ try:
 except OSError as e:
     check(False, "the port takes connections again (%s)" % e)
 
+# --- 6c: something long runs in the middle of the thread's turn ----------
+# (0.2 on the ARMX6, 28 Dec 2026: a test program run from a callback
+# inside the thread held the machine for minutes; after 5 s the module
+# took the turn as lost and put a new thread on the old one's stack, and
+# when the program ended the old turn went on over rubbish: an abort.)
+# The turn is still there under it: the server must wait, not start again.
+messages(m)                           # (what came before)
+m.service(1, 0x57)                    # its error box (so ByteV runs the server)
+m.nest_next = 5                       # 5 x 2 s of "program"
+run_for(m, 60)
+m.service(0, 0x57)
+check(m.nested == 1, "something ran in the middle of the thread's turn")
+msgs = messages(m)
+check("the server is waiting" in msgs and "the server's turn came back" in msgs,
+      "the server waited for it (%r)" % msgs[-300:])
+check("the server was lost" not in msgs,
+      "and wasn't taken as lost (%r)" % msgs[-300:])
+check(status(m)["listening"] == 1, "still listening")
+try:
+    c = socket.create_connection(("127.0.0.1", port), timeout=2)
+    run_for(m, 60)
+    check(status(m)["connecting"] == 1, "and a client is taken on afterwards")
+    c.close()
+    run_for(m, 20)
+except OSError as e:
+    check(False, "the port takes connections after it (%s)" % e)
+
 # Lost again, and the front end goes (Service_WimpCloseDown) before any
 # callback: the server mustn't start again behind its back.
 m.unwind_next = True
@@ -279,6 +307,7 @@ check(not m.sockets, "every socket closed on stop, numbers 1 and 2 included (%s 
 err = m.final(1)
 check(err is None, "finalised (%s)" % err)
 check(not m.vectors.get(6), "ByteV released")
+check(not m.vectors.get(7), "WordV released")
 check(not [t for t in m.tickers if t[2] == 2], "the ticker removed")
 check(not m.callbacks, "no callback left")
 check(not m.da_live, "the dynamic area removed")
@@ -384,7 +413,44 @@ check("NEON: not used (RDPServer$NEON 0)" in msgs and "screen read by NEON" not 
       and "converting by NEON" not in msgs and not m5.vfp_contexts and m5.vfp_switches == switches,
       "RDPServer$NEON 0: its context destroyed, NEON neither read with nor converted with (%r)"
       % [x for x in msgs.split("\n") if "NEON" in x or "screen read by" in x or "converting by" in x])
+# --- 13: the threads on MWC's worker cores (RDPS_MOD_WORKERS, 0.3-test4) ---
+WORKERS = 13
+info = m5.ubuf(size=32, at=0x3000)
+m5.entry(WORKERS, 0, 0, info)
+check(m5.r32(info) == 0, "no MWC: no threads asked for")
+m5.mwc = {"cores": 3}
+m5.vars["RDPServer$Workers"] = "2"
+m5.entry(WORKERS, 0, 0, info)
+cnt, entry, a1, a2, a3, chunk = struct.unpack("<6I", bytes(m5.mu.mem_read(info, 24)))
+check(cnt == 2 and chunk == 0x5B140, "MWC with 3 cores, RDPServer$Workers 2: two asked for (%d)" % cnt)
+check(m5.base <= entry < m5.base + 0x100000 and DA <= a1 < DA + DA_MAX and DA <= a2 < DA + DA_MAX
+      and a2 != a1, "the entry is the module's code, each argument in its heap (%x %x %x)"
+      % (entry, a1, a2))
+del m5.vars["RDPServer$Workers"]
+m5.entry(WORKERS, 0, 0, info)
+check(m5.r32(info) == 3, "and three without RDPServer$Workers")
+messages(m5, seq)
+m5.entry(WORKERS, 1, 3, 0)
+msgs = messages(m5, seq)
+check("MWC: 3 threads started on its worker cores" in msgs, "STARTED: said (%r)" % msgs)
+m5.entry(WORKERS, 0, 0, info)
+check(m5.r32(info) == 0, "none asked for again while they're running")
+wakes = len(m5.mwc_wakes)
+m5.entry(WORKERS, 2, 0, 0)
+check(len(m5.mwc_wakes) == wakes + 1 and m5.mwc_wakes[-1][1] == 0x7FFFFFFF,
+      "STOP wakes every thread (to see it)")
+m5.entry(WORKERS, 3, 0, 0)
+m5.entry(WORKERS, 0, 0, info)
+check(m5.r32(info) == 3, "after GONE they can be started again")
+m5.entry(WORKERS, 1, 3, 0)
 m5.entry(DETACH, 0)
+check(len(m5.mwc_wakes) >= wakes + 2, "DETACH with threads left: they're told to stop")
+check(m5.final(1) is not None, "and the module can't be killed while their task is there")
+m5.entry(WORKERS, 0, 0, info)
+check(m5.r32(info) == 0, "nor new threads made while it is")
+m5.alive_tasks = set()
+m5.entry(WORKERS, 0, 0, info)
+check(m5.r32(info) == 3, "once their task has gone (and they with it), new ones can be")
 check(m5.final(1) is None, "and the module can then be killed")
 
 print("RDPServer module (emulated ARM): %d checks, %d failed" % (checks, fails))

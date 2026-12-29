@@ -32,27 +32,34 @@
 #include "../platform.h"
 #include "../server.h"
 #include "../srvthread.h"
+#include "../tiles.h"
 
 /* header.s */
 extern void mod_ticker_veneer (void);
 extern void mod_callback_veneer (void);
 extern void mod_bytev_veneer (void);
+extern void mod_wordv_veneer (void);   /* RISC OS's pointer shapes (ptrcap.c) */
 extern volatile int mod_errorbox_open;   /* read by the ByteV veneer */
 
 #define ByteV 6
+#define WordV 7
 #define STACK_BYTES (512 * 1024)
-/* 48 MB is too little for a 4K screen's login page */
-#define HEAP_MAX (128 * 1024 * 1024)
+/* The heap's most (logical address space RISC OS keeps for it): the copy
+   of the screen and the login page are areas of their own (heap.c), so
+   the heap holds libxrdp's and the server's small things, under 3 MB with
+   a 4K screen. */
+#define HEAP_MAX (32 * 1024 * 1024)
 #define TICKER_CS 1                       /* OS_CallEvery: every 2 cs */
 
 static struct
 {
   int *private_word;
-  int ticker, bytev;                      /* installed */
+  int ticker, bytev, wordv;               /* installed */
   volatile int callback_pending;
   volatile int driving;                   /* running the thread: no nesting */
   uintptr_t driving_sp;                   /* the SVC sp where that began */
   unsigned driving_since;                 /* and when (cs) */
+  int waiting_said;                       /* "waiting" logged for this turn */
   int started;                            /* mod_start succeeded, no stop since */
   int restart;                            /* start again (the thread was lost) */
   int stop_due;                           /* the front end went during a run: stop at the next */
@@ -181,6 +188,7 @@ lost (void)
   rdps_close_all_sockets ();
   plat_click_finish ();
   m.driving = 0;
+  m.waiting_said = 0;
   if (rdps_thread_init (m.stack, STACK_BYTES) != 0)
     {
       m.dead = 1;
@@ -197,13 +205,28 @@ take (void)
     return 0;
   if (m.driving)
     {
-      /* Inside a run (deeper on the SVC stack): no nesting. A run yields
-         every few cs (the RSA step, the longest, takes 16 cs on a Pi 4),
-         so one "in progress" for 5 s from a deeper caller (a ByteV in an
-         error box opened from deep code, say) is lost too. */
-      if (sp < m.driving_sp
-          && (int) (plat_time_cs () - m.driving_since) < 500)
-        return 0;
+      /* Inside a run (deeper on the SVC stack): no nesting, however long
+         it takes. Something has come in the middle of the thread's turn
+         and is still running there (a transient callback on a return to
+         USR mode, which may run a whole single-tasking program, an error
+         box and all): the turn is still there under it, and comes back
+         when that ends. Starting the server again meanwhile would put a
+         new thread on the stack the old one's frames are on, and when the
+         old one came back it would run on rubbish (0.2 on the ARMX6, 28
+         Dec 2026: an abort in _swix after minutes of a test program and
+         its error box, run from a callback inside the thread). So the
+         server waits. Only a turn that has gone (sp not below where it
+         began: its frames were thrown away) is lost. */
+      if (sp < m.driving_sp)
+        {
+          if (!m.waiting_said && (int) (plat_time_cs () - m.driving_since) >= 500)
+            {
+              m.waiting_said = 1;
+              rdps_console_line ('s', "the server is waiting: something is running in "
+                                 "the middle of its turn");
+            }
+          return 0;
+        }
       lost ();
       if (m.dead)
         return 0;
@@ -217,6 +240,9 @@ take (void)
 static void
 give (void)
 {
+  if (m.waiting_said)
+    rdps_console_line ('s', "the server's turn came back: going on");
+  m.waiting_said = 0;
   m.driving = 0;
 }
 
@@ -374,6 +400,9 @@ mod_service (int r0, int service, int r2)
           m.stop_due = 1;
           m.restart = 0;
         }
+      /* and its threads (MWC ends them with it) */
+      if (rdps_tiles_cb && rdps_tiles_cb->live)
+        tiles_stop (rdps_tiles_cb);
       m.attached_task = 0;
     }
 }
@@ -406,6 +435,25 @@ rdps_fatal (const char *why)
 }
 
 /* --- the front end's entries (modapi.h; SVC mode) ------------------------- */
+
+/* The Wimp task is still there (TaskManager_TaskNameFromHandle fails if
+   not). */
+int
+rdps_task_alive (int task)
+{
+  int r[10];
+  if (!task)
+    return 0;
+  memset (r, 0, sizeof r);
+  r[0] = task;
+  return rdps_swi (TaskManager_TaskNameFromHandle, r) == NULL;
+}
+
+int
+rdps_attached_task (void)
+{
+  return m.attached_task;
+}
 
 void mod_stop (void);
 
@@ -456,6 +504,10 @@ mod_detach (int keep)
     }
   else
     mod_stop ();
+  /* its threads aren't to be used now (if it didn't end them itself:
+     they go with its task) */
+  if (rdps_tiles_cb && rdps_tiles_cb->live)
+    tiles_stop (rdps_tiles_cb);
   m.attached_task = 0;
 }
 
@@ -547,6 +599,36 @@ mod_set_sound (int on)
   return r;
 }
 
+/* The clipboard (RDPS_MOD_CLIP): clip.c's shared state only; what's due
+   goes to the client in the server's next turn. The front end's buffer
+   is paged in for the call. */
+int
+mod_clip (int op, int a, int b)
+{
+  int r = 0;
+  if (!take ())
+    return op == RDPS_CLIP_POLL ? 0 : -1;
+  switch (op)
+    {
+    case RDPS_CLIP_POLL:
+      r = server_clip_poll ();
+      break;
+    case RDPS_CLIP_GET:
+      r = server_clip_get ((char *) a, b);
+      break;
+    case RDPS_CLIP_OFFER:
+      server_clip_offer (a);
+      break;
+    case RDPS_CLIP_PUT:
+      server_clip_put ((const char *) a, a ? b : -1);
+      break;
+    default:
+      r = -1;
+    }
+  give ();
+  return r;
+}
+
 /* Choices' "detailed log". */
 int
 mod_set_verbose (int on)
@@ -614,6 +696,15 @@ remove_handlers (void)
   r[1] = (int) m.private_word;
   rdps_swi (OS_RemoveCallBack, r);
   m.callback_pending = 0;
+  if (m.wordv)
+    {
+      memset (r, 0, sizeof r);
+      r[0] = WordV;
+      r[1] = (int) mod_wordv_veneer;
+      r[2] = (int) m.private_word;
+      rdps_swi (OS_Release, r);
+      m.wordv = 0;
+    }
   if (m.bytev)
     {
       memset (r, 0, sizeof r);
@@ -636,9 +727,9 @@ mod_init (int *private_word)
   m.private_word = private_word;
   *private_word = (int) &m;               /* OS_Module 18 gives this as R4 */
   rdps_ctype_init ();
-  /* (an older RISC OS may not give 128 MB of address space: 48) */
+  /* (if RISC OS is short of address space: 16) */
   if (rdps_heap_init ("RDPServer", HEAP_MAX) != 0
-      && rdps_heap_init ("RDPServer", 48 * 1024 * 1024) != 0)
+      && rdps_heap_init ("RDPServer", 16 * 1024 * 1024) != 0)
     return &err_nomem;
   m.stack = malloc (STACK_BYTES);
   if (!m.stack || rdps_thread_init (m.stack, STACK_BYTES) != 0)
@@ -654,6 +745,12 @@ mod_init (int *private_word)
   r[2] = (int) private_word;
   if (rdps_swi (OS_Claim, r) == NULL)
     m.bytev = 1;
+  memset (r, 0, sizeof r);
+  r[0] = WordV;
+  r[1] = (int) mod_wordv_veneer;
+  r[2] = (int) private_word;
+  if (rdps_swi (OS_Claim, r) == NULL)
+    m.wordv = 1;                /* (without it: the arrow, as before) */
   memset (r, 0, sizeof r);
   r[0] = TICKER_CS;
   r[1] = (int) mod_ticker_veneer;
@@ -676,6 +773,10 @@ mod_final (int fatal)
 {
   if (!fatal)
     return &err_tidy;
+  /* threads on MWC's cores may be in the module's code while their task
+     (the front end) is there */
+  if (rdps_tiles_cb && rdps_tiles_cb->live && rdps_task_alive (rdps_tiles_cb->owner))
+    return &err_inuse;
   if (m.attached_task)
     {
       int r[10];

@@ -301,6 +301,9 @@ callback (intptr_t id, int msg, intptr_t param1, intptr_t param2,
     case 0x5555:   /* channel data: MAKELONG (channel id, flags), size, data, total */
       sound_channel_data (&s->snd, (int) (param1 & 0xffff), (int) ((param1 >> 16) & 0xffff),
                           (const void *) param3, (int) param2, (int) param4);
+      if (!s->in_login)
+        clip_channel_data (&s->clip, (int) (param1 & 0xffff), (int) ((param1 >> 16) & 0xffff),
+                           (const void *) param3, (int) param2, (int) param4);
       break;
     case 0x4444:   /* the client asks for a rectangle to be redrawn */
       if (s->cap.frame)

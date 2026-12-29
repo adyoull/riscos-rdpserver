@@ -49,7 +49,18 @@
 #include "../platform.h"
 #include "../srvthread.h"
 
+#undef errno
 int errno;
+
+/* UnixLib's headers from crossdev 1.20 reach errno through this, as glibc's
+   do; the module has one errno (it runs on one core, in one thread at a
+   time), so it's that. */
+int *
+__errno_location (void)
+{
+  return &errno;
+}
+#define errno errno
 
 /* --- SWIs ----------------------------------------------------------------- */
 
